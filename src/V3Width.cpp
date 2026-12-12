@@ -7137,18 +7137,24 @@ class WidthVisitor final : public VNVisitor {
         const VNumRange range = arrayDtp->declRange();
         PatVecMap patmap = patVectorMap(nodep, range);
         UINFO(9, "ent " << range.left() << " to " << range.right());
-        AstNode* newp = nullptr;
+        // The value if an unpacked array, which shares one default between the elements not given
+        AstConsArray* const consp = VN_IS(arrayDtp, UnpackArrayDType)
+                                        ? new AstConsArray{nodep->fileline(), arrayDtp}
+                                        : nullptr;
+        AstNode* newp = consp;
         bool missed = false;  // Some element missed, so not a complete value
         for (int entn = 0, ent = range.left(); entn < range.elements();
              ++entn, ent += range.leftToRightInc()) {
             AstNodeExpr* valuep = nullptr;
             const auto it = patmap.find(ent);
             if (it == patmap.end()) {
-                if (defaultp) {
-                    valuep = patternDefaultValuep(defaultp, arrayDtp->subDTypep());
-                } else {
+                if (!defaultp) {
                     nodep->v3error("Assignment pattern missed initializing elements: " << ent);
                     missed = true;
+                } else if (!consp) {
+                    valuep = patternDefaultValuep(defaultp, arrayDtp->subDTypep());
+                } else if (!consp->defaultp()) {
+                    consp->defaultp(patternDefaultValuep(defaultp, arrayDtp->subDTypep()));
                 }
             } else {
                 AstPatternItem* const patp = it->second;
@@ -7171,9 +7177,8 @@ class WidthVisitor final : public VNVisitor {
             }
 
             if (valuep) {
-                if (VN_IS(arrayDtp, UnpackArrayDType)) {
-                    if (!newp) newp = new AstConsArray{nodep->fileline(), arrayDtp};
-                    VN_AS(newp, ConsArray)->valuep(ent - range.lo(), valuep);
+                if (consp) {
+                    consp->valuep(ent - range.lo(), valuep);
                 } else {  // Packed. Convert to concat for now.
                     if (!newp) {
                         newp = valuep;
@@ -7187,7 +7192,7 @@ class WidthVisitor final : public VNVisitor {
             }
         }
         if (!patmap.empty()) nodep->v3error("Assignment pattern with too many elements");
-        if (missed && VN_IS(newp, ConsArray)) {
+        if (missed && consp) {
             VL_DO_DANGLING(pushDeletep(newp), newp);
             newp = new AstConst{nodep->fileline(), AstConst::BitFalseErroring{}};
         }

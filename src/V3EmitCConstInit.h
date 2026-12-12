@@ -27,6 +27,9 @@
 // Emitter that can emit NodeCons expressions
 
 class EmitCConstInit VL_NOT_FINAL : public EmitCBaseVisitorConst {
+    // STATE
+    bool m_inVarDefn = false;  // Under a variable definition, which is constant initialized
+
     // METHODS
     static uint32_t tabModulus(const AstNodeDType* dtypep) {
         const uint32_t elemBytes = dtypep->widthTotalBytes();
@@ -55,6 +58,21 @@ class EmitCConstInit VL_NOT_FINAL : public EmitCBaseVisitorConst {
         }
         puts("\n");
         ofp()->putsNoTracking("}");
+    }
+
+    // '::cons(default, {{index, value}, ...})', which builds the array at run time, in code that
+    // does not grow with the elements not given
+    void emitConsArrayDefault(const AstConsArray* nodep) {
+        puts("::cons(");
+        emitValue(nodep->defaultp());
+        puts(", {");
+        for (const AstConsArrayItem* const itemp : VNList<AstConsArrayItem>{nodep->itemsp()}) {
+            puts(itemp == nodep->itemsp() ? "\n{" : ",\n{");
+            puts(std::to_string(itemp->index()) + ", ");
+            emitValue(itemp->valuep());
+            puts("}");
+        }
+        puts("})");
     }
 
     // 'size, default, {{key, value}, ...}', where the size and default are optional, or nothing
@@ -201,6 +219,11 @@ protected:
     // Emit a C++ value constructor: 'Type{...}'
     void emitValCons(AstNodeCons* nodep) {
         putnbs(nodep, nodep->dtypep()->cType("", false, false));
+        const AstConsArray* const arrayp = VN_CAST(nodep, ConsArray);
+        if (arrayp && arrayp->defaultp() && !m_inVarDefn) {
+            emitConsArrayDefault(arrayp);
+            return;
+        }
         emitInitializer(nodep);
     }
 
@@ -211,7 +234,11 @@ protected:
                                      : EmitCUtil::prefixNameProtect(EmitCParentModule::get(varp))
                                            + "::" + varp->nameProtect();
         putnbs(varp, varp->dtypep()->cType(name, false, false));
-        emitInitializer(VN_AS(varp->valuep(), NodeExpr));
+        {
+            VL_RESTORER(m_inVarDefn);
+            m_inVarDefn = true;
+            emitInitializer(VN_AS(varp->valuep(), NodeExpr));
+        }
         // Account for file splitting
         varp->valuep()->foreach([this](const AstConst* constp) {
             if (constp->num().isString()) {

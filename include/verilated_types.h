@@ -2008,6 +2008,15 @@ public:
         std::fill(std::begin(m_storage), std::end(m_storage), value);
     }
 
+    // Verilog: '{index: value, default: value}
+    static VlUnpacked cons(const T_Value& defaultValue,
+                           std::initializer_list<std::pair<T_Key, T_Value>> items) {
+        VlUnpacked out;
+        out.fill(defaultValue);
+        for (const auto& item : items) out.m_storage[item.first] = item.second;
+        return out;
+    }
+
     // To fit C++14
     template <std::size_t N_CurrentDimension = 0, typename U = T_Value>
     int find_length(int dimension, std::false_type) const {
