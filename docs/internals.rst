@@ -1589,8 +1589,8 @@ The solver then responds with e.g.:
     (t #b00000000000000000000000))
 
 That solution is legal, but not random. If all variables are scalars, each
-of their bits is then tied to a random target through a Boolean literal, and
-the literals are ranked in random order, those of ``solve...before``
+of their bits is then tied to a random target through a Boolean literal,
+and the literals are ranked in random order, those of ``solve...before``
 variables first:
 
 ::
@@ -1604,19 +1604,19 @@ variables first:
    (get-unsat-assumptions)
    ...
 
-A literal is dropped if it is incompatible with the constraints and the kept
-literals ranked above it. This leaves exactly one solution, which is the
-result. It depends on the constraints and the object's random generator, but
-not on which of the legal solutions the solver tends to find. That matters as
-the solver is not reset between such randomization attempts, which would cost
-more than most solves; instead each attempt has its own scope between
-``(push 1)`` and ``(pop 1)``. A solver used this way may answer the same query
-differently depending on the queries before it, and random stability (IEEE
-1800-2023 18.14) requires that results do not.
+A literal is dropped if it is incompatible with the constraints and the
+kept literals ranked above it. This leaves exactly one solution, which is
+the result. It depends on the constraints and the object's random
+generator, but not on which of the legal solutions the solver tends to
+find. That matters as the solver is not reset between such randomization
+attempts, which would cost more than most solves; instead each attempt has
+its own scope between ``(push 1)`` and ``(pop 1)``. A solver used this way
+may answer the same query differently depending on the queries before it,
+and random stability (IEEE 1800-2023 18.14) requires that results do not.
 
 With array variables, the solution instead comes from the solver, after a
-series of follow-up queries with random constraints. The solver is then reset
-before and after, so that the result again does not depend on earlier
+series of follow-up queries with random constraints. The solver is then
+reset before and after, so that the result again does not depend on earlier
 attempts:
 
 ::
