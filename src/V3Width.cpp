@@ -426,6 +426,7 @@ class WidthVisitor final : public VNVisitor {
         m_unpackedConversionDTypes;
     ContainingClassFinder m_containingClassFinder;  // Finds the class containing a node
     std::unordered_set<const AstVar*> m_seqUntypedFormals;  // Untyped formals of current sequence
+    std::unordered_map<const AstVar*, AstVar*> m_virtIfacePortps;  // See virtualIfacePort()
     std::unordered_set<const AstVar*> m_curModVars;  // Variables declared in current module
     std::unordered_map<const AstNodeDType*, AstNodeDType*>
         m_derivedDTypeps;  // Maps from a two-state dtype to a four-state counterpart
@@ -5074,6 +5075,38 @@ class WidthVisitor final : public VNVisitor {
     void visit(AstStructSel* nodep) override {
         userIterateChildren(nodep, WidthVP{SELF, BOTH}.p());
     }
+    // Return a variable for interface port 'portp' of interface 'ifacep', to select it through a
+    // virtual interface. The port itself is only an alias to resolve when Verilating, so make
+    // 'virtual ifc portp__Vvirt = portp;' in the interface, for each instance to have a handle.
+    AstVar* virtualIfacePort(AstMemberRef* nodep, AstVar* portp, AstIface* ifacep) {
+        AstVar*& varpr = m_virtIfacePortps[portp];
+        if (varpr) return varpr;
+        const AstIfaceRefDType* const portDTypep
+            = VN_CAST(portp->dtypep()->skipRefp(), IfaceRefDType);
+        if (!portDTypep) {
+            nodep->v3warn(E_UNSUPPORTED, "Unsupported: Select of an array of interface ports"
+                                         " through a virtual interface");
+            V3Error::abortIfErrors();  // As there is no variable to continue with
+            return portp;
+        }
+        FileLine* const flp = portp->fileline();
+        AstIfaceRefDType* const dtypep = new AstIfaceRefDType{
+            flp, flp, "", portDTypep->ifaceName(), portDTypep->modportName()};
+        dtypep->ifacep(portDTypep->ifaceViaCellp());
+        dtypep->modportp(portDTypep->modportp());
+        dtypep->isVirtual(true);
+        v3Global.rootp()->typeTablep()->addTypesp(dtypep);
+        userIterate(dtypep, nullptr);
+        varpr = new AstVar{flp, VVarType::VAR, portp->name() + "__Vvirt", dtypep};
+        varpr->lifetime(VLifetime::STATIC_EXPLICIT);
+        ifacep->addStmtsp(varpr);
+        AstAssign* const assignp = new AstAssign{flp, new AstVarRef{flp, varpr, VAccess::WRITE},
+                                                 new AstVarRef{flp, portp, VAccess::READ}};
+        ifacep->addStmtsp(new AstInitialStatic{flp, assignp});
+        userIterate(varpr, nullptr);
+        userIterate(assignp, nullptr);
+        return varpr;
+    }
     void visit(AstMemberRef* nodep) override {
         UINFO(5, "   MEMBERREF " << nodep);
         if (nodep->didWidth()) return;
@@ -5125,9 +5158,13 @@ class WidthVisitor final : public VNVisitor {
             if (AstNode* foundp = memberRefIface(nodep, adtypep)) {
                 if (AstClocking* const clockingp = VN_CAST(foundp, Clocking))
                     foundp = clockingp->ensureEventp();
-                if (AstVar* const varp = VN_CAST(foundp, Var)) {
+                if (AstVar* varp = VN_CAST(foundp, Var)) {
                     if (!varp->didWidth()) userIterate(varp, nullptr);
                     AstIface* const ifacep = adtypep->ifaceViaCellp();
+                    if (adtypep->isVirtual() && varp->isIfaceRef()) {
+                        varp = virtualIfacePort(nodep, varp, ifacep);
+                        foundp = varp;
+                    }
                     varp->sensIfacep(ifacep);
                     // Member of a non-virtual interface reference, e.g. an element selected
                     // from a whole array of interfaces: reference it through the interface,

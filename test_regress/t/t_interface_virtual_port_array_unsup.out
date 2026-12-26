@@ -1,0 +1,6 @@
+%Error-UNSUPPORTED: t/t_interface_virtual_port_array_unsup.v:19:16: Unsupported: Select of an array of interface ports through a virtual interface
+                                                                  : ... note: In instance 't'
+   19 |     return vif.ports[1].data;
+      |                ^~~~~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error: Exiting due to
