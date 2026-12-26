@@ -109,6 +109,7 @@ CELL_MODES = ("err_cell", )
 # Modes acting on the status the solver sends after answering unsat
 RECHECK_MODES = ("unsat_recheck", )
 # phase_model acts on the final phased model; the others on any phase value reply
+PIN_MODES = ("err_pins", "short_pins")
 PHASE_MODES = ("err_phase", "phase_model", "phase_trunc")
 # Modes acting on an unsat-assumptions reply, which lists __Va<N> literals
 ASSUME_MODES = ("err_assume", "garbage_assume", "oor_assume", "stale_assume")
@@ -265,6 +266,8 @@ for line in proc.stdout:
         counted = is_status and seen_unsat
     elif mode in PHASE_MODES:
         counted = at_reply_start and line.startswith("((x")
+    elif mode in PIN_MODES:
+        counted = at_reply_start and line.startswith("((__Va")
     elif mode in ASSUME_MODES:
         counted = at_reply_start and re.match(r"\(__Va\d", line) is not None
     elif mode in CORE_MODES:
@@ -362,6 +365,10 @@ for line in proc.stdout:
         emit('(error "injected phase value error")')
         swallow(line)
         continue
+    if mode == "err_pins":
+        emit('(error "injected pin value error")')
+        swallow(line)
+        continue
     if mode == "err_reply":
         emit('(error "injected reply error")')
         swallow(line)
@@ -440,11 +447,15 @@ for line in proc.stdout:
         emit("((a #x0b))")
         swallow(line)
         continue
-    # Naming the already dropped __Va0 leaves the real conflict in place, so every round
+    # Naming the already dropped __Va0 leaves the real conflict in place, so every core round
     # stays unsat up to the round limit; it keeps acting instead of latching
     if mode == "stale_assume":
         done = False
         emit("(__Va0)")
+        swallow(line)
+        continue
+    if mode == "short_pins":
+        emit("((__Va1 true))")
         swallow(line)
         continue
     if mode == "unknown_once":

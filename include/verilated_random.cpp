@@ -23,6 +23,7 @@
 
 #include "verilated_random.h"
 
+#include <algorithm>
 #include <cassert>
 #include <fstream>
 #include <iomanip>
@@ -32,13 +33,16 @@
 #include <tuple>
 
 // Diversity (scalar rand vars): tie each free bit to a random target via a
-//   boolean assumption literal, then force the bits with (check-sat-assuming).
-//   If UNSAT, (get-unsat-assumptions) names the literals clashing with the
-//   feasible hard+soft base; drop one per round and recheck until SAT, which
-//   keeps the maximal set of bits compatible with the constraints. Only these
-//   private literals are assumed (never user constraints), and assumptions are
+//   boolean assumption literal, and rank the literals in random order, bits of
+//   'solve...before' variables first. A literal is kept if it is compatible
+//   with the feasible hard+soft base and the kept literals ranked above it,
+//   else dropped. That settles every bit, so the result depends only on the
+//   constraints and the generator, never on which model or unsat core the
+//   solver picks; hence these solves can share one solver context (see
+//   VlSolverSession) without breaking random stability. Only these private
+//   literals are assumed (never user constraints), and assumptions are
 //   ephemeral, so hard/soft/randc semantics are untouched and rounds need no
-//   push/pop or re-asserting. The surviving assumptions steer each free bit
+//   push/pop or re-asserting. The kept assumptions steer each free bit
 //   from the random target, spreading a wide range uniformly (fixing the
 //   boundary bias under `value < (1<<N)`, issue #7563) while keeping run-to-run
 //   diversity on tightly coupled bits. Array/queue rand vars skip pinning
@@ -577,6 +581,10 @@ class VlSolverSession final {
     int m_consecFails VL_GUARDED_BY(m_mutex) = 0;  // Failed transactions in a row
     bool m_dirty VL_GUARDED_BY(m_mutex) = false;  // Transaction left the pipe out of step
     bool m_stale VL_GUARDED_BY(m_mutex) = false;  // Replies of later commands may be queued
+    // Solver keeps its context between transactions, each in its own scope. A model may then
+    // depend on earlier transactions, so a result must not depend on the solver's choice of model
+    bool m_shared VL_GUARDED_BY(m_mutex) = false;
+    int m_depth VL_GUARDED_BY(m_mutex) = 0;  // Open scopes of a shared context
     std::string m_program VL_GUARDED_BY(m_mutex);  // Storage backing m_argv
     std::vector<const char*> m_argv VL_GUARDED_BY(m_mutex);  // Solver argv
     bool m_warnedRestart VL_GUARDED_BY(m_mutex) = false;
@@ -603,8 +611,43 @@ public:
         return false;
     }
 
+    void push() VL_REQUIRES(m_mutex) {
+        m_proc << "(push 1)\n";
+        ++m_depth;
+    }
+    void pop() VL_REQUIRES(m_mutex) {
+        m_proc << "(pop 1)\n";
+        --m_depth;
+    }
+    // Forget all solver state, including any shared context
+    void reset() VL_REQUIRES(m_mutex) {
+        m_proc << "(reset)\n";
+        m_shared = false;
+        m_depth = 0;
+    }
+    // Drop what this transaction asserted
+    void clear() VL_REQUIRES(m_mutex) {
+        if (!m_shared) {
+            reset();
+        } else if (m_depth) {
+            m_proc << "(pop " << m_depth << ")\n";
+            m_depth = 0;
+        }
+    }
+    // Open a scope in the shared context, creating that context if needed
+    void openShared() VL_REQUIRES(m_mutex) {
+        if (!m_shared) {
+            m_proc << "(set-option :produce-models true)\n";
+            // Lets the scalar pin path learn which free-bit assumptions conflict.
+            m_proc << "(set-option :produce-unsat-assumptions true)\n";
+            m_proc << "(set-logic QF_ABV)\n";
+            m_shared = true;
+        }
+        push();
+    }
+
     // Start a transaction, spawning or respawning the solver as needed
-    bool begin() VL_REQUIRES(m_mutex) {
+    bool begin(bool shared) VL_REQUIRES(m_mutex) {
         m_dirty = false;
         if (m_state == State::BROKEN) {
             if (m_consecFails >= MAX_CONSEC_FAILS) {
@@ -619,15 +662,22 @@ public:
             }
         }
         if (m_state == State::UNSTARTED || m_state == State::BROKEN) spawn();
-        return m_state == State::LIVE;
+        if (m_state != State::LIVE) return false;
+        if (m_shared && !shared) reset();
+        return true;
     }
 
     // End a transaction; a solver left out of step or dead is replaced next time
     void end() VL_REQUIRES(m_mutex) {
+        const bool rejected = m_stale;  // Solver may have skipped any command, even a push
         if (m_stale && !m_dirty) resync();
         bool healthy = !m_dirty && !m_proc.fail();
         if (healthy) {
-            m_proc << "(reset)\n";
+            if (rejected) {
+                reset();
+            } else {
+                clear();
+            }
             m_proc.flush();
             healthy = !m_proc.fail();
         }
@@ -669,6 +719,8 @@ private:
             m_argv.emplace_back(nullptr);
         }
         m_proc.open(m_argv.data());
+        m_shared = false;
+        m_depth = 0;
         // Names the sampler in the +verilator+solver+file log
         m_proc << "; sampler: " << (solverSamples() ? "solver" : "default") << "\n";
         m_proc << "(set-logic QF_ABV)\n";
@@ -701,9 +753,9 @@ class VlSolverTxn final {
     const bool m_ok;  // Session transaction began successfully
 
 public:
-    explicit VlSolverTxn(VlSolverSession& sess) VL_REQUIRES(sess.m_mutex)
+    explicit VlSolverTxn(VlSolverSession& sess, bool shared = false) VL_REQUIRES(sess.m_mutex)
         : m_sess{sess}
-        , m_ok{sess.begin()} {}
+        , m_ok{sess.begin(shared)} {}
     // Analysis cannot see through the reference member back to the caller's lock
     ~VlSolverTxn() VL_NO_THREAD_SAFETY_ANALYSIS {
         if (m_ok) m_sess.end();
@@ -1002,7 +1054,7 @@ bool VlRandomizer::nextRandomize(VlRNGReseeds& rngr, bool checkOnly) {
     if (!m_checkOnly && !m_solveBefore.empty()) {
         result = nextPhased(rngr, sess, uniqueExprs);
     } else {
-        result = nextFlat(rngr, sess, uniqueExprs);
+        result = nextFlat(rngr, sess, uniqueExprs, {});
     }
     m_ug2.rngReseeds = rngr.reseeds();
     m_checkOnly = false;
@@ -1089,27 +1141,28 @@ void VlRandomizer::emitAsserts(std::ostream& os, const std::vector<std::string>&
 }
 
 bool VlRandomizer::nextFlat(VlRNG& rngr, VlSolverSession& sess,
-                            const std::vector<std::string>& uniqueExprs)
+                            const std::vector<std::string>& uniqueExprs,
+                            const std::vector<std::vector<std::string>>& layers)
     VL_REQUIRES(sess.m_mutex) {
-    if (!solverSamples() && m_randcVarNames.empty() && !m_checkOnly && !hasFrozenVar()
-        && unigen2(rngr, sess, uniqueExprs)) {
+    if (layers.empty() && !solverSamples() && m_randcVarNames.empty() && !m_checkOnly
+        && !hasFrozenVar() && unigen2(rngr, sess, uniqueExprs)) {
         return true;
     }
-    VlSolverTxn txn{sess};
+    const bool shared = pinsBits();
+    VlSolverTxn txn{sess, shared};
     if (!txn.ok()) return false;
     std::iostream& os = sess.os();
     // Randc retry: if unsat due to randc exhaustion, clear history and retry once
     const bool hasRandc = !m_randcVarNames.empty();
     for (int attempt = 0; attempt < (hasRandc ? 2 : 1); ++attempt) {
-        os << "(set-option :produce-models true)\n";
-        if (!solverSamples()) {
-            // Lets the scalar pin path learn which free-bit assumptions conflict.
-            os << "(set-option :produce-unsat-assumptions true)\n";
-        } else if (!m_checkOnly) {
+        if (shared) {
+            sess.openShared();
+        } else {
+            os << "(set-option :produce-models true)\n";
             // Check-only results are not random, so leave the random state alone
-            emitSolverSeed(os, rngr);
+            if (solverSamples() && !m_checkOnly) emitSolverSeed(os, rngr);
+            os << "(set-logic QF_ABV)\n";
         }
-        os << "(set-logic QF_ABV)\n";
         emitDefines(os);
         emitDeclares(os, m_checkOnly);
         emitAsserts(os, uniqueExprs, false);
@@ -1124,9 +1177,9 @@ bool VlRandomizer::nextFlat(VlRNG& rngr, VlSolverSession& sess,
 
         if (status != VlSolverStatus::SAT) {
             if (status != VlSolverStatus::UNSAT) return false;
-            os << "(reset)\n";
             // If randc vars have used values, this may be cycle exhaustion - retry
             if (hasRandc && !m_randcUsedValues.empty() && attempt == 0) {
+                sess.clear();
                 m_randcUsedValues.clear();
                 continue;  // Retry without exclusions
             }
@@ -1135,13 +1188,18 @@ bool VlRandomizer::nextFlat(VlRNG& rngr, VlSolverSession& sess,
             // user state.
             if (m_checkOnly) return false;
             // Genuine unsat: report via unsat-core
+            sess.reset();
             reportUnsatSetup(sess, uniqueExprs);
             return false;
         }
         if (!applyModel(sess)) return false;
 
         if (!m_checkOnly) {
-            if (!solverSamples()) solveDiversity(rngr, sess);
+            if (shared) {
+                solveDiversityPins(rngr, sess, layers);
+            } else if (!solverSamples()) {
+                solveDiversityXor(rngr, sess);
+            }
             // Check-only must not advance randc cycle state.
             recordRandcValues();
         }
@@ -1445,65 +1503,117 @@ bool VlRandomizer::generateSamples(VlSolverSession& sess, VlRNG& rngr) VL_REQUIR
     return false;
 }
 
-void VlRandomizer::solveDiversity(VlRNG& rngr, VlSolverSession& sess) VL_REQUIRES(sess.m_mutex) {
-    bool hasArray = false;
+bool VlRandomizer::pinsBits() const {
+    if (solverSamples()) return false;
     for (const auto& var : m_vars) {
-        if (var.second->dimension() > 0) {
-            hasArray = true;
-            break;
-        }
+        if (var.second->dimension() > 0) return false;
     }
-    if (hasArray) {
-        solveDiversityXor(rngr, sess);
-    } else {
-        solveDiversityPins(rngr, sess);
-    }
+    return true;
 }
 
-void VlRandomizer::solveDiversityPins(VlRNG& rngr, VlSolverSession& sess)
+void VlRandomizer::solveDiversityPins(VlRNG& rngr, VlSolverSession& sess,
+                                      const std::vector<std::vector<std::string>>& layers)
     VL_REQUIRES(sess.m_mutex) {
     std::iostream& os = sess.os();
-    // Tie each free bit to a random target via an assumption literal;
-    // drop one conflicting literal per round until compatible
-    int npins = 0;
-    for (const auto& var : m_vars) {
-        const int w = var.second->totalWidth();
-        for (int b = 0; b < w; ++b) {
-            const bool target = (VL_RANDOM_RNG_I(rngr) & 1);
-            os << "(declare-fun __Va" << npins << " () Bool)\n";
-            os << "(assert (= __Va" << npins << " (=";
-            var.second->emitExtract(os, b);
-            os << " #b" << (target ? '1' : '0') << ")))\n";
-            ++npins;
+    // Rank the free bits layer by layer, those of one layer in random order (Fisher-Yates)
+    std::vector<std::pair<const VlRandomVar*, int>> pins;
+    std::set<std::string> ranked;
+    const auto rankLayer = [&](const std::vector<std::string>& names) {
+        const size_t start = pins.size();
+        for (const std::string& name : names) {
+            if (!ranked.insert(name).second) continue;
+            const VlRandomVar* const varp = m_vars.at(name).get();
+            for (int b = 0; b < varp->totalWidth(); ++b) pins.emplace_back(varp, b);
         }
+        for (size_t k = pins.size(); k > start + 1; --k) {
+            std::swap(pins[k - 1], pins[start + VL_RANDOM_RNG_I(rngr) % (k - start)]);
+        }
+    };
+    // The last layer is solved along with the variables in no layer
+    for (size_t i = 0; i + 1 < layers.size(); ++i) rankLayer(layers[i]);
+    std::vector<std::string> names;
+    for (const auto& var : m_vars) names.push_back(var.first);
+    rankLayer(names);
+    const int npins = static_cast<int>(pins.size());
+    // Tie each to a random target via an assumption literal
+    for (int k = 0; k < npins; ++k) {
+        os << "(declare-fun __Va" << k << " () Bool)\n";
+        os << "(assert (= __Va" << k << " (=";
+        pins[k].first->emitExtract(os, pins[k].second);
+        os << " #b" << (VL_RANDOM_RNG_I(rngr) & 1) << ")))\n";
     }
-    std::vector<bool> dropped(npins, false);
-    for (int round = 0; round <= npins; ++round) {
+    // Learned unsat cores, by their lowest ranked literal. That one is dropped if the rest of the
+    // core is kept, so once the kept literals are compatible, the drops are as defined above.
+    std::vector<std::vector<std::vector<int>>> cores(npins);
+    std::vector<bool> kept(npins);
+    const auto isKept = [&](int k) {
+        return std::none_of(cores[k].begin(), cores[k].end(), [&](const std::vector<int>& core) {
+            return std::all_of(core.begin(), core.end(),
+                               [&](int idx) { return idx == k || kept[idx]; });
+        });
+    };
+    const auto checkKept = [&](int end) VL_REQUIRES(sess.m_mutex) {
         os << "(check-sat-assuming (";
-        for (int k = 0; k < npins; ++k) {
-            if (!dropped[k]) os << " __Va" << k;
+        for (int k = 0; k < end; ++k) {
+            if (kept[k]) os << " __Va" << k;
         }
         os << "))\n";
-        const VlSolverStatus status = sess.readStatus();
+        return sess.readStatus();
+    };
+    // On any unusable reply below, the base solution already written stands.
+    // Assume all literals, learning one core per round. Quick if few bits depend on each other.
+    for (int round = 0; round < npins / 2; ++round) {
+        for (int k = 0; k < npins; ++k) kept[k] = isKept(k);
+        const VlSolverStatus status = checkKept(npins);
         if (status == VlSolverStatus::SAT) {
             applyModel(sess);
             return;
         }
-        // Unknown or failure: the base solution already written stands
         if (status != VlSolverStatus::UNSAT) return;
-        // get-unsat-assumptions only echoes still-active literals,
-        // so the first in-range index is a live conflicting bit.
-        const std::vector<int> core = readUnsatAssumptions(sess);
-        bool droppedOne = false;
-        for (const int idx : core) {
-            if (idx < npins) {
-                dropped[idx] = true;
-                droppedOne = true;
-                break;
-            }
-        }
-        if (!droppedOne) return;
+        std::vector<int> core = readUnsatAssumptions(sess);
+        if (core.empty()) return;
+        const int last = *std::max_element(core.begin(), core.end());
+        if (last >= npins) return;
+        cores[last].push_back(std::move(core));
     }
+    // A new core may undo later drops, so the above may take exponentially many rounds. Settle
+    // the literals one by one instead, skipping those that the last model meets.
+    std::vector<bool> met(npins, false);
+    for (int k = 0; k < npins; ++k) {
+        kept[k] = isKept(k);
+        if (!kept[k] || met[k]) continue;
+        const VlSolverStatus status = checkKept(k + 1);
+        if (status == VlSolverStatus::UNSAT) {
+            kept[k] = false;
+        } else if (status != VlSolverStatus::SAT || !readPins(sess, k + 1, met)) {
+            return;
+        }
+    }
+    if (checkKept(npins) == VlSolverStatus::SAT) applyModel(sess);
+}
+
+// Read which of the pin literals from 'begin' on the last model meets
+bool VlRandomizer::readPins(VlSolverSession& sess, size_t begin, std::vector<bool>& metr)
+    VL_REQUIRES(sess.m_mutex) {
+    if (begin == metr.size()) return true;
+    sess.os() << "(get-value (";
+    for (size_t k = begin; k < metr.size(); ++k) sess.os() << " __Va" << k;
+    sess.os() << "))\n";
+    std::string reply;
+    if (!sess.readSExpr(reply)) return false;
+    if (isSolverError(reply)) {
+        warnSolverReply(reply);
+        return false;
+    }
+    // The values are in the order requested
+    std::replace(reply.begin(), reply.end(), ')', ' ');
+    std::istringstream is{reply};
+    std::string token;
+    size_t k = begin;
+    while (k < metr.size() && is >> token) {
+        if (token == "true" || token == "false") metr[k++] = token == "true";
+    }
+    return k == metr.size();
 }
 
 void VlRandomizer::solveDiversityXor(VlRNG& rngr, VlSolverSession& sess)
@@ -1523,19 +1633,19 @@ void VlRandomizer::solveDiversityXor(VlRNG& rngr, VlSolverSession& sess)
 void VlRandomizer::relaxSoftConstraints(VlSolverSession& sess) VL_REQUIRES(sess.m_mutex) {
     if (m_softConstraints.empty()) return;
     std::iostream& os = sess.os();
-    os << "(push 1)\n";
+    sess.push();
     for (const auto& s : m_softConstraints) os << "(assert (= #b1 " << s << "))\n";
     os << "(check-sat)\n";
     const VlSolverStatus status = sess.readStatus();
     if (status == VlSolverStatus::SAT || status == VlSolverStatus::FAIL) return;
-    os << "(pop 1)\n";
+    sess.pop();
     for (auto it = m_softConstraints.rbegin(); it != m_softConstraints.rend(); ++it) {
-        os << "(push 1)\n";
+        sess.push();
         os << "(assert (= #b1 " << *it << "))\n";
         os << "(check-sat)\n";
         const VlSolverStatus probe = sess.readStatus();
         if (probe == VlSolverStatus::FAIL) return;
-        if (probe != VlSolverStatus::SAT) os << "(pop 1)\n";
+        if (probe != VlSolverStatus::SAT) sess.pop();
     }
 }
 
@@ -1879,8 +1989,8 @@ bool VlRandomizer::nextPhased(VlRNG& rngr, VlSolverSession& sess,
     std::vector<std::vector<std::string>> layers;
     if (!buildSolveLayers(layers)) return false;
 
-    // No layers means no solve_before pair survived
-    if (layers.empty()) return nextFlat(rngr, sess, uniqueExprs);
+    // No layers means no solve_before pair survived. Ranked pins solve all layers at once.
+    if (layers.empty() || pinsBits()) return nextFlat(rngr, sess, uniqueExprs, layers);
 
     VlSolverTxn txn{sess};
     if (!txn.ok()) return false;
@@ -1889,7 +1999,7 @@ bool VlRandomizer::nextPhased(VlRNG& rngr, VlSolverSession& sess,
     if (solvePhases(rngr, sess, layers, uniqueExprs, exhausted)) return true;
     if (!exhausted) return false;
     m_randcUsedValues.clear();
-    sess.os() << "(reset)\n";
+    sess.reset();
     return solvePhases(rngr, sess, layers, uniqueExprs, exhausted);
 }
 
@@ -1937,7 +2047,7 @@ bool VlRandomizer::solvePhases(VlRNG& rngr, VlSolverSession& sess,
             recordRandcValues();
         } else {
             if (!solvePhaseValues(sess, rngr, layers[phase], solvedValues)) return false;
-            os << "(reset)\n";
+            sess.reset();
         }
     }
 

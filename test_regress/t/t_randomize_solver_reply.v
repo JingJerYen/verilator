@@ -29,12 +29,16 @@ class Softy;
   }
 endclass
 
-// Phased solve...before replies
+// Phased solve...before replies, as an array is not solved in one go
 class Phased;
   rand bit [3:0] x;
   rand bit [3:0] y;
+  rand bit [3:0] z[2];
   constraint order_c {solve x before y;}
-  constraint rel_c {y > x;}
+  constraint rel_c {
+    y > x;
+    z[0] > z[1];
+  }
 endclass
 
 // Array element replies, which arrive as (select ...) terms

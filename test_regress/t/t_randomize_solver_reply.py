@@ -34,7 +34,7 @@ runs = [
     ('err_marker', 4, 15),  # a later error whose text holds a marker-like line; one call fails
     ('err_multiline', 2, 15),  # solver rejects a command with an error spanning two lines
     ('err_once', 2, 15),  # solver rejects a command instead of answering
-    ('err_once', 9, 16),  # a rejected phase diversity round still lets the call pass
+    ('err_once', 10, 16),  # a rejected phase diversity round still lets the call pass
     ('err_phase', 1, 15),  # error in place of an intermediate phase value reply
     ('err_reply', 1, 15),  # error in place of an S-expression reply
     ('err_trunc', 2, 0),  # unterminated error, then the pipe closes
@@ -43,7 +43,7 @@ runs = [
     ('garbage_assume', 1, 16),  # a bare word in place of the unsat assumptions
     ('garbage_model', 1, 15),  # half-valid model must not reach the variables
     ('garbage_status', 2, 15),  # a word that is not a status
-    ('garbage_status', 8, 15),  # a phased check-sat that does not answer with a status
+    ('garbage_status', 9, 15),  # a phased check-sat that does not answer with a status
     ('high_digit', 1, 15),  # a digit legal for some base but not the stated one
     ('indent', 1, 16),  # leading whitespace before every reply
     ('low_digit', 1, 15),  # a character below any digit or letter
@@ -58,7 +58,7 @@ runs = [
     ('short_model', 1, 15),  # a model missing a requested variable is not a model
     ('success', 1, 16),  # print-success echo ahead of every reply
     ('unknown_once', 2, 15),  # unknown answers one check-sat
-    ('unknown_once', 9, 16),  # unknown answers a phase diversity round; the call still passes
+    ('unknown_once', 10, 16),  # unknown answers a phase diversity round; the call still passes
     ('unknown_twice', 2, 15),  # a second unknown must not warn again
     ('unknown_var', 1, 15),  # a variable that was never requested
     ('unsupported_once', 2, 15),  # command not supported, so no status ever comes
@@ -79,18 +79,21 @@ for mode, at, npass in runs:
 # soft relaxation and the base check-sat of call 1. To re-derive a TAMPER_AT, log the
 # untampered +MODE=pins conversation and count the replies its mode counts.
 pin_runs = [
-    # Untampered: calls 1 to 4 settle after 4, 7, 5 and 4 rounds
-    (None, 0, 20),
+    # Untampered: up to 3 core rounds per call, then one round per literal the last model misses
+    (None, 0, 26),
     # Status 4: the first pin round of call 1, answered unknown
-    ('unknown_once', 4, 17),
+    ('unknown_once', 4, 21),
     # Unsat-assumptions reply 1: the first pin round of call 1, an error leaving no core
-    ('err_assume', 1, 17),
+    ('err_assume', 1, 21),
     # Unsat-assumptions reply 1: the first pin round of call 1, naming only literals out of
     # range
-    ('oor_assume', 1, 17),
+    ('oor_assume', 1, 21),
     # Unsat-assumptions reply 1 on: every pin round names the already dropped __Va0, so each
-    # call runs out its 8 rounds, one per pin plus one
-    ('stale_assume', 1, 32),
+    # call runs out its 3 core rounds and settles the other pins one by one
+    ('stale_assume', 1, 36),
+    # Pin value reply 1: an error, or a reply missing literals, gives up on call 1
+    ('err_pins', 1, 24),
+    ('short_pins', 1, 24),
 ]
 
 for mode, at, nrounds in pin_runs:
