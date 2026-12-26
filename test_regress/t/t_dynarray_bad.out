@@ -1,9 +1,9 @@
-%Error: t/t_dynarray_bad.v:15:13: New() size of string type is not implicitly convertible to the destination data type (IEEE 1800-2023 6.16)
-                                : ... note: In instance 't'
-                                : ... Source data type: 'string'
-                                : ... Destination data type: 'int'
-                                : ... Suggest use an explicit cast to the destination type
+%Error-STRINGVALUE: t/t_dynarray_bad.v:15:13: New() size of string type is not implicitly convertible to the destination data type (IEEE 1800-2023 6.16)
+                                            : ... note: In instance 't'
+                                            : ... Source data type: 'string'
+                                            : ... Destination data type: 'int'
+                                            : ... Suggest use an explicit cast to the destination type
    15 |     a = new[s];   
       |             ^
-        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+                    ... For error description see https://verilator.org/warn/STRINGVALUE?v=latest
 %Error: Exiting due to

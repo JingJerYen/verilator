@@ -11241,22 +11241,23 @@ class WidthVisitor final : public VNVisitor {
                                                    WidthVP{expDTypep, FINAL, childStreamUse}.p());
         } else if (underp->isString()
                    && (expDTypep->skipRefp()->isIntegralOrPacked() || expDTypep->isDouble())) {
-            underp->v3error(ucfirst(side)
-                            << " of string type is not implicitly convertible to the "
-                               "destination data type (IEEE 1800-2023 6.16)\n"
-                            << underp->warnMore() << "... Source data type: "
-                            << underp->dtypep()->prettyDTypeNameQ() << '\n'
-                            << underp->warnMore() << "... Destination data type: "
-                            << expDTypep->prettyDTypeNameQ() << '\n'
-                            << underp->warnMore()
-                            << "... Suggest use an explicit cast to the destination type");
-            AstNodeExpr* const exprp = VN_AS(underp, NodeExpr);
-            AstConst* const newp = new AstConst{exprp->fileline(), AstConst::BitFalseErroring{}};
-            newp->dtypeFrom(expDTypep);
-            newp->didWidth(true);
-            exprp->replaceWith(newp);
-            VL_DO_DANGLING(pushDeletep(exprp), exprp);
-            underp = newp;
+            underp->v3warn(STRINGVALUE,
+                           ucfirst(side)
+                               << " of string type is not implicitly convertible to the "
+                                  "destination data type (IEEE 1800-2023 6.16)\n"
+                               << underp->warnMore() << "... Source data type: "
+                               << underp->dtypep()->prettyDTypeNameQ() << '\n'
+                               << underp->warnMore() << "... Destination data type: "
+                               << expDTypep->prettyDTypeNameQ() << '\n'
+                               << underp->warnMore()
+                               << "... Suggest use an explicit cast to the destination type");
+            // If the user disabled the error, convert as the explicit cast would
+            AstNodeExpr* exprp = VN_AS(underp, NodeExpr);
+            VNRelinker relinker;
+            exprp->unlinkFrBack(&relinker);
+            AstCast* const castp = new AstCast{exprp->fileline(), exprp, expDTypep};
+            relinker.relink(castp);
+            underp = userIterateSubtreeReturnEdits(castp, WidthVP{SELF, BOTH}.p());
         } else if (expDTypep->isDouble() && underp->isDouble()) {  // Also good
             underp = userIterateSubtreeReturnEdits(underp,
                                                    WidthVP{expDTypep, FINAL, childStreamUse}.p());

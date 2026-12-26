@@ -2352,6 +2352,32 @@ List Of Warnings
    * Run Verilator with :vlopt:`--timing`.
 
 
+.. option:: STRINGVALUE
+
+   An error that a string is being assigned, or passed as an argument, to an
+   integral or real data type without a cast. IEEE 1800-2023 6.16 requires
+   this error, but as some other simulators accept such code, it may be
+   disabled, and then the string is converted as if cast.
+
+   Faulty example:
+
+   .. code-block:: sv
+      :linenos:
+      :emphasize-lines: 2
+
+      string s = "ab";
+      int i = s;  //<--- Error
+
+   Repaired example:
+
+   .. code-block:: sv
+      :linenos:
+      :emphasize-lines: 2
+
+      string s = "ab";
+      int i = int'(s);  //<--- Repaired
+
+
 .. option:: SUPERNFIRST
 
    An error that a `super.new` is not the first statement in a `function
