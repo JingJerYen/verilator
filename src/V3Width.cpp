@@ -4499,7 +4499,10 @@ class WidthVisitor final : public VNVisitor {
             const bool contAssign = VN_IS(m_writerp, AssignW);
             const bool pinConn = VN_IS(m_writerp, Pin);
             const bool bindPinConn = pinConn && m_cellp->fromBind();
-            if (!((hierRef || bindPinConn) && netPort && (contAssign || pinConn))) {
+            // A clocking output is a driver of the net (IEEE 1800-2023 14.3), as is an assign.
+            const bool clockingOutput = VN_IS(m_writerp, ClockingItem);
+            if (!(((hierRef || bindPinConn) && netPort && (contAssign || pinConn))
+                  || (netPort && clockingOutput))) {
                 nodep->v3warn(ASSIGNIN,
                               "Assigning to input/const variable: " << nodep->prettyNameQ());
             }
@@ -9526,6 +9529,8 @@ class WidthVisitor final : public VNVisitor {
     void visit(AstClockingItem* nodep) override {
         nodep->exprp()->foreach(
             [nodep](AstVarRef* const refp) { refp->access(nodep->direction().pinAccess()); });
+        VL_RESTORER(m_writerp);
+        if (nodep->direction().isWritable()) m_writerp = nodep;
         userIterateChildren(nodep, WidthVP{SELF, BOTH}.p());
     }
     void visit(AstWait* nodep) override {
