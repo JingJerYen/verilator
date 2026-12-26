@@ -5200,12 +5200,105 @@ public:
 };
 
 //######################################################################
+// Constructor arguments in bins (IEEE 1800-2023 19.3, 19.5).  Bins are built when Verilating, so
+// a formal argument may be used if every instance is constructed with the same constant for it
+
+class CovergroupConstArgVisitor final : public VNVisitorConst {
+    // STATE
+    // Covergroup constructor formal -> its value in all instances, or nullptr if not constant
+    std::unordered_map<const AstVar*, const AstConst*> m_formals;
+    std::vector<AstCoverBin*> m_binps;  // All bins
+
+    // METHODS
+    void setFormal(const AstVar* varp, const AstNode* valuep) {
+        const AstConst* const constp = VN_CAST(valuep, Const);
+        const auto pair = m_formals.emplace(varp, constp);
+        if (pair.second) return;
+        const AstConst*& prevp = pair.first->second;
+        if (prevp && (!constp || !prevp->sameTree(constp))) prevp = nullptr;
+    }
+    void substitute(AstCoverBin* binp, AstNode* headp) {
+        std::vector<AstVarRef*> refps;
+        if (!headp) return;
+        headp->foreachAndNext([&](AstVarRef* refp) {
+            const auto it = m_formals.find(refp->varp());
+            if (it == m_formals.end() || !it->second || it->second->num().isOpaque()) return;
+            if (refp->dtypep()->skipRefp()->isIntegralOrPacked()) refps.push_back(refp);
+        });
+        for (AstVarRef* const refp : refps) {
+            const AstConst* const valuep = m_formals.at(refp->varp());
+            // As if assigned to the formal argument
+            V3Number num{refp, refp->width()};
+            if (valuep->isSigned()) {
+                num.opExtendS(valuep->num(), valuep->width());
+            } else {
+                num.opAssign(valuep->num());
+            }
+            AstConst* const newp = new AstConst{refp->fileline(), num};
+            newp->dtypeFrom(refp);
+            refp->replaceWith(newp);
+            VL_DO_DANGLING(refp->deleteTree(), refp);
+        }
+        if (!refps.empty()) V3Const::constifyEdit(binp);
+    }
+
+    // VISITORS
+    void visit(AstNew* nodep) override {
+        iterateChildrenConst(nodep);
+        const AstNodeFTask* const ftaskp = nodep->taskp();
+        const AstClass* const classp = VN_CAST(nodep->classOrPackagep(), Class);
+        if (!ftaskp || !classp || !classp->isCovergroup()) return;
+        std::vector<const AstVar*> formalps;
+        for (const AstNode* declp = ftaskp->declsp(); declp; declp = declp->nextp()) {
+            const AstVar* const varp = VN_CAST(declp, Var);
+            if (varp && varp->isIO()) formalps.push_back(varp);
+        }
+        std::set<const AstVar*> given;
+        size_t pos = 0;
+        for (const AstArg* argp = nodep->argsp(); argp; argp = VN_AS(argp->nextp(), Arg), ++pos) {
+            const AstVar* formalp = nullptr;
+            if (argp->name().empty()) {
+                if (pos < formalps.size()) formalp = formalps[pos];
+            } else {
+                for (const AstVar* const varp : formalps) {
+                    if (varp->name() == argp->name()) formalp = varp;
+                }
+            }
+            if (!formalp || argp->emptyConnectNoNext()) continue;
+            given.insert(formalp);
+            setFormal(formalp, argp->exprp());
+        }
+        for (const AstVar* const varp : formalps) {
+            if (!given.count(varp)) setFormal(varp, varp->valuep());
+        }
+    }
+    void visit(AstCoverBin* nodep) override {
+        // The constructor builds these, so may have different arguments in each instance
+        if (nodep->arraySizep() || VN_IS(nodep->rangesp(), CoverWith)) return;
+        m_binps.push_back(nodep);
+    }
+    void visit(AstNode* nodep) override { iterateChildrenConst(nodep); }
+
+public:
+    // CONSTRUCTORS
+    explicit CovergroupConstArgVisitor(AstNetlist* nodep) {
+        iterateConst(nodep);
+        for (AstCoverBin* const binp : m_binps) {
+            substitute(binp, binp->rangesp());
+            substitute(binp, binp->transp());
+        }
+    }
+    ~CovergroupConstArgVisitor() override = default;
+};
+
+//######################################################################
 // Functional coverage class functions
 
 void V3Covergroup::covergroup(AstNetlist* nodep) {
     UINFO(4, __FUNCTION__ << ": ");
     const CovergroupAssignValidVisitor validVisitor{nodep};
     if (!validVisitor.valid()) V3Error::abortIfErrors();
+    { CovergroupConstArgVisitor{nodep}; }
     {  // Destruct before checking
         FunctionalCoverageVisitor{nodep, validVisitor.mergeableTypeOptions()};
     }

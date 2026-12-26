@@ -1,0 +1,6 @@
+%Error: t/t_covergroup_new_args_bins_bad.v:10:38: Non-constant expression in bin range; range bounds must be constants (IEEE 1800-2023 19.5)
+                                                : ... note: In instance 't'
+   10 |     cp: coverpoint value {bins lo = {[0 : m]};}   
+      |                                      ^
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: Exiting due to
