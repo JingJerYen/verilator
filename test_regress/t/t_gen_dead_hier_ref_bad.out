@@ -1,0 +1,12 @@
+%Error: t/t_gen_dead_hier_ref.v:20:25: Can't find definition of 'missing' in dotted signal: 't.chip.missing'
+                                     : ... note: In instance 't'
+   20 |         wire a = t.chip.missing[i];
+      |                         ^~~~~~~
+        ... Known scopes under 'missing': chip
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_gen_dead_hier_ref.v:21:30: Can't find definition of 'missing2' in dotted signal: 't.chip.missing2'
+                                     : ... note: In instance 't'
+   21 |         initial force t.chip.missing2[i] = a;
+      |                              ^~~~~~~~
+        ... Known scopes under 'missing2': chip
+%Error: Exiting due to

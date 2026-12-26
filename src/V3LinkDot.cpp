@@ -3528,6 +3528,8 @@ class LinkDotResolveVisitor final : public VNVisitor {
     const AstPin* m_pinp = nullptr;  // Current pin
     AstNodeModule* m_modp = nullptr;  // Current module
     AstGenBlock* m_genBlockp = nullptr;  // Current generate block
+    bool m_inGenerate = false;  // In a generate construct, V3Param may prune
+    std::set<const AstNodeModule*> m_elaboratedModps;  // See mayNotElaborate()
     AstNodeFTask* m_ftaskp = nullptr;  // Current function/task
     AstMethodCall* m_randMethodCallp = nullptr;  // Current randomize() method call
     int m_modportNum = 0;  // Uniqueify modport numbers
@@ -3611,6 +3613,30 @@ class LinkDotResolveVisitor final : public VNVisitor {
         }
     } m_ds;  // State to preserve across recursions
 
+    // True if V3Param may drop the current code, as it is in a generate construct, or in a module
+    // only instantiated from such
+    bool mayNotElaborate() {
+        if (m_inGenerate) return true;
+        if (!m_modp || VN_IS(m_modp, Package) || VN_IS(m_modp, Class)) return false;
+        if (m_elaboratedModps.empty()) {
+            std::vector<AstNodeModule*> todops;
+            const auto add = [&](AstNodeModule* modp) {
+                if (m_elaboratedModps.insert(modp).second) todops.push_back(modp);
+            };
+            for (AstNodeModule* const modp : v3Global.rootp()->modulespList()) {
+                if (modp->isTop()) add(modp);
+            }
+            while (!todops.empty()) {
+                const AstNodeModule* const modp = todops.back();
+                todops.pop_back();
+                for (const AstNode* stmtp = modp->stmtsp(); stmtp; stmtp = stmtp->nextp()) {
+                    const AstCell* const cellp = VN_CAST(stmtp, Cell);
+                    if (cellp && cellp->modp()) add(cellp->modp());
+                }
+            }
+        }
+        return !m_elaboratedModps.count(m_modp);
+    }
     // True if the lookup point is the current generate block itself
     bool inGenBlockScope() const {
         return m_genBlockp && m_curSymp == m_statep->getNodeSym(m_genBlockp);
@@ -5537,6 +5563,18 @@ class LinkDotResolveVisitor final : public VNVisitor {
                                 "Can't find definition of "
                                 << expectWhat << ": " << nodep->prettyNameQ() << '\n'
                                 << (suggest.empty() ? "" : nodep->warnMore() + suggest));
+                        } else if (m_statep->forPrimary() && mayNotElaborate() && m_ds.m_dotSymp
+                                   && m_ds.m_dotPos == DP_FINAL && !m_ds.m_unresolvedCell) {
+                            // Only an error if V3Param elaborates the generate block, so
+                            // resolve again then
+                            AstVarXRef* const refp = new AstVarXRef{
+                                nodep->fileline(), nodep->name(), m_ds.m_dotText, VAccess::READ};
+                            refp->containsGenBlock(true);
+                            nodep->replaceWith(refp);
+                            VL_DO_DANGLING(pushDeletep(nodep), nodep);
+                            m_ds.m_dotText = "";
+                            if (start) m_ds = lastStates;
+                            return;
                         } else {
                             nodep->v3error(
                                 "Can't find definition of "
@@ -5729,6 +5767,9 @@ class LinkDotResolveVisitor final : public VNVisitor {
             // Module that is not in hierarchy.  We'll be dead code eliminating it later.
             UINFO(9, "Dead module for " << nodep);
             nodep->varp(nullptr);
+        } else if (m_statep->forPrimary() && !nodep->varp() && mayNotElaborate()
+                   && nodep->containsGenBlock()) {
+            UINFO(9, "deferring until post-V3Param: " << nodep);
         } else {
             VSymEnt* lookupSymp = m_curSymp;  // Start search at current scope
             if (nodep->inlinedDots() != "") {  // Correct for current post-inlined scope
@@ -6392,7 +6433,9 @@ class LinkDotResolveVisitor final : public VNVisitor {
         {
             VL_RESTORER(m_curSymp);
             VL_RESTORER(m_genBlockp);
+            VL_RESTORER(m_inGenerate);
             VL_RESTORER_COPY(m_ds);
+            m_inGenerate = true;
             if (nodep->name() != "") {
                 m_ds.m_dotSymp = m_curSymp = m_statep->getNodeSym(nodep);
                 m_genBlockp = nodep;
