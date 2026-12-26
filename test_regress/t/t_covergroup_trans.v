@@ -43,11 +43,6 @@ module t;
     cp_multi_item: coverpoint state {
       bins multi = (0 => 1, 2);  // second element is a two-value list
     }
-    // Repetition-type bins: goto ([->N]) and non-consecutive ([=N]) repetition
-    cp_reptype: coverpoint state {
-      bins goto_bin = (0 => 1 [-> 2]);  // goto repetition - currently matched as simple (0=>1)
-      bins noncons_bin = (2 [=1] => 3);  // non-consecutive repetition - currently matched as simple (2=>3)
-    }
   endgroup
 
   // Coverpoint mixing a transition bin and a value-array bin: both route through the
@@ -103,12 +98,9 @@ module t;
       bins overlap = (`SEQ128);  // Its matches overlap
       bins alt = (`SEQ64 => 0, 1), (1 => 0);  // Complete together, counting once
       bins never = (`SEQ64 => 5);  // 5 is no 2-bit value: the bin leaves the report
-      // Nor do bins with an item of only a range, which is ignored as unsupported
-      // verilator lint_off COVERIGN
-      bins range_short = (1 => [2 : 3]);
-      bins range_long = (`SEQ64 => [2 : 3]);  // 65 values
+      bins ranges = (`SEQ64 => [0 : 1], 3);  // 65 values
+      wildcard bins wild = (`SEQ64 => 2'b?0);  // 65 values
     }
-    // verilator lint_on COVERIGN
     // An ignored sequence, apart from the transition bins, from which other simulators remove the
     // transitions holding it (IEEE 1800-2023 19.5.5)
     cp_ignore: coverpoint v iff (en) {

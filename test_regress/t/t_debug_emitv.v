@@ -645,6 +645,8 @@ module t (/*AUTOARG*/
       bins talt = (3'b010 => 3'b011), (3'b100 => 3'b101);  // multiple transition sets
       bins trep = (3'b000 => 3'b001 [->2]);  // repetition op -> non-NONE VTransRepType (exercises ascii())
       bins tarr[] = (3'b000 => 3'b001), (3'b001 => 3'b010);  // array transition bins -> m_isArray
+      wildcard bins trange = ([1 : 2] [* 1 : 2] => 3'b1?1 [= 1]) iff (cg_sig2[0]);
+      bins tdefault = default sequence;
     }
   endgroup
 

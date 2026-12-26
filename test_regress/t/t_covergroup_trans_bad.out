@@ -1,0 +1,54 @@
+%Error: t/t_covergroup_trans_bad.v:12:29: Transition repetition count must be a constant (IEEE 1800-2023 19.5.2)
+                                        : ... note: In instance 't'
+   12 |       bins variable = (1 [* count]);   
+      |                             ^~~~~
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_covergroup_trans_bad.v:13:38: Transition repetition count must be a constant (IEEE 1800-2023 19.5.2)
+                                        : ... note: In instance 't'
+   13 |       bins variable_most = (1 [* 2 : count]);
+      |                                      ^~~~~
+%Error: t/t_covergroup_trans_bad.v:14:34: Transition repetition count must be >= 1, got -1 (IEEE 1800-2023 19.5.2)
+                                        : ... note: In instance 't'
+   14 |       bins negative = (1 => 2 [* -1]);
+      |                                  ^
+%Error: t/t_covergroup_trans_bad.v:15:34: Transition repetition count must be >= 1, got bx (IEEE 1800-2023 19.5.2)
+                                        : ... note: In instance 't'
+   15 |       bins unknown = (1 => 2 [-> 1'bx]);
+      |                                  ^~~~
+%Error: t/t_covergroup_trans_bad.v:16:34: Transition repetition range has a greatest count of 2 below its least of 3 (IEEE 1800-2023 16.9.2)
+                                        : ... note: In instance 't'
+   16 |       bins reversed = (1 => 2 [= 3 : 2]);
+      |                                  ^
+%Error: t/t_covergroup_trans_bad.v:19:12: Transition requires at least two values
+                                        : ... note: In instance 't'
+   19 |       bins consec = (1 [* 1 : 3]);   
+      |            ^~~~~~
+%Error: t/t_covergroup_trans_bad.v:20:12: Transition requires at least two values
+                                        : ... note: In instance 't'
+   20 |       bins goto_one = (1 [-> 1]);
+      |            ^~~~~~~~
+%Error: t/t_covergroup_trans_bad.v:21:12: Transition requires at least two values
+                                        : ... note: In instance 't'
+   21 |       bins array[] = (1 => 2), (3, 4);
+      |            ^~~~~
+%Error: t/t_covergroup_trans_bad.v:25:28: Transition repetition '[->]' is of unbounded length, so not allowed in an array of bins (IEEE 1800-2023 19.5.2)
+                                        : ... note: In instance 't'
+   25 |       bins array[] = (1 => 2 [-> 1]);
+      |                            ^
+%Error: t/t_covergroup_trans_bad.v:26:35: Transition repetition '[=]' is of unbounded length, so not allowed in ignore_bins (IEEE 1800-2023 19.5.5)
+                                        : ... note: In instance 't'
+   26 |       ignore_bins ignored = (1 => 2 [= 1]);
+      |                                   ^
+%Error: t/t_covergroup_trans_bad.v:27:36: Transition repetition '[->]' is of unbounded length, so not allowed in illegal_bins (IEEE 1800-2023 19.5.6)
+                                        : ... note: In instance 't'
+   27 |       illegal_bins illegal = (1 => 2 [-> 1 : 2]);
+      |                                    ^
+%Error: t/t_covergroup_trans_bad.v:30:31: Non-constant expression in transition bin; values must be constants (IEEE 1800-2023 19.5)
+                                        : ... note: In instance 't'
+   30 |       bins variable[] = (1 => count);
+      |                               ^~~~~
+%Error: t/t_covergroup_trans_bad.v:31:35: Non-constant expression in bin range; range bounds must be constants (IEEE 1800-2023 19.5)
+                                        : ... note: In instance 't'
+   31 |       bins variable_range = (1 => [2 : count]);
+      |                                   ^
+%Error: Exiting due to

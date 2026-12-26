@@ -2769,6 +2769,15 @@ class WidthVisitor final : public VNVisitor {
     void visit(AstCoverTransSet* nodep) override { userIterateAndNext(nodep->itemsp(), m_vup); }
     void visit(AstCoverTransItem* nodep) override {
         widthCovergroupRanges(nodep->valuesp(), m_vup ? m_vup->dtypep()->width() : 0);
+        // Repetition counts are self-determined, which V3Covergroup checks once folded
+        if (nodep->repMinp()) {
+            userIterateAndNext(nodep->repMinp(), WidthVP{SELF, BOTH}.p());
+            V3Const::constifyEdit(nodep->repMinp());  // repMinp may change
+        }
+        if (nodep->repMaxp()) {
+            userIterateAndNext(nodep->repMaxp(), WidthVP{SELF, BOTH}.p());
+            V3Const::constifyEdit(nodep->repMaxp());  // repMaxp may change
+        }
     }
     void visit(AstPow* nodep) override {
         // Pow is special, output sign only depends on LHS sign (unless an unsigned

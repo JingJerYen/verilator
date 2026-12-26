@@ -521,7 +521,7 @@ class EmitVBaseVisitorConst VL_NOT_FINAL : public VNVisitorConst {
             puts("]");
         }
         if (nodep->isDefault()) {
-            puts(" = default");
+            puts(nodep->isSequence() ? " = default sequence" : " = default");
         } else if (nodep->transp()) {
             puts(" = ");
             for (AstNode* const setp : nodep->transpList()) {
@@ -630,7 +630,19 @@ class EmitVBaseVisitorConst VL_NOT_FINAL : public VNVisitorConst {
         }
         puts(")");
     }
-    void visit(AstCoverTransItem* nodep) override { iterateChildrenConst(nodep); }
+    void visit(AstCoverTransItem* nodep) override {
+        iterateAndCommaConstNull(nodep->valuesp());
+        if (!nodep->repMinp()) return;
+        // Drop the ']' of e.g. '[*]' to print the count
+        const std::string op = nodep->repType().ascii();
+        puts(" " + op.substr(0, op.size() - 1));
+        iterateConst(nodep->repMinp());
+        if (nodep->repMaxp()) {
+            puts(":");
+            iterateConst(nodep->repMaxp());
+        }
+        puts("]");
+    }
 
     void visit(AstCvtPackString* nodep) override {
         putfs(nodep, "");

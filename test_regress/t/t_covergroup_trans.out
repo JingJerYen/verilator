@@ -1,7 +1,7 @@
-t.cg.cp_array.arr: 3
+t.cg.cp_array.arr[0=>1]: 1
+t.cg.cp_array.arr[1=>2]: 1
+t.cg.cp_array.arr[2=>3]: 1
 t.cg.cp_multi_item.multi: 1
-t.cg.cp_reptype.goto_bin: 1
-t.cg.cp_reptype.noncons_bin: 1
 t.cg.cp_trans2.trans1: 1
 t.cg.cp_trans2.trans2: 1
 t.cg.cp_trans2.trans3: 1
@@ -35,7 +35,9 @@ t.cg_long.cp_ignore.one: 128
 t.cg_long.cp_long.alt: 128
 t.cg_long.cp_long.gen64: 97
 t.cg_long.cp_long.overlap: 65
+t.cg_long.cp_long.ranges: 97
 t.cg_long.cp_long.seq: 1
+t.cg_long.cp_long.wild: 97
 t.cg_long_cross.cp_b.auto_0: 130
 t.cg_long_cross.cp_b.auto_1: 2
 t.cg_long_cross.cp_dynamic.five: 1

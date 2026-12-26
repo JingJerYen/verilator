@@ -9,8 +9,13 @@
 
 import vltest_bootstrap
 
-test.scenarios('vlt')
+test.scenarios('vlt_all')
+test.top_filename = 't/t_covergroup_trans_repeat.v'
 
-test.lint(fails=True, expect_filename=test.golden_filename)
+test.compile(verilator_flags2=[
+    '--coverage', '--protect-ids', '--protect-key TRANS_BINS_KEY', '-Wno-INSECURE'
+],
+             threads=(2 if test.vltmt else 1))
+test.execute()
 
 test.passes()

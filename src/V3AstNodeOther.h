@@ -1116,6 +1116,8 @@ class AstCoverBin final : public AstNode {
     bool m_isArray = false;  // Bin is an array: of a bin per value or transition, or of
                              // arraySizep() bins
     bool m_isDefault = false;  // Bin is declared '= default', so holds the values of no other bins
+    bool m_isSequence = false;  // Bin is declared '= default sequence', so m_isDefault, but holds
+                                // the transitions, not the values, of no other bins
     bool m_isWildcard = false;  // Bin uses wildcard matching (independent of ignore/illegal)
     bool m_isSetExpr = false;  // Ranges contain one set_covergroup_expression, not a braced list
 
@@ -1152,14 +1154,16 @@ public:
         this->iffp(iffp);
     }
     // Constructor for transition bins
-    AstCoverBin(FileLine* fl, const string& name, AstCoverTransSet* transp,
-                VCoverBinsType type = VCoverBinsType::BINS_TRANSITION, bool isArrayBin = false)
+    AstCoverBin(FileLine* fl, const string& name, AstCoverTransSet* transp, VCoverBinsType type,
+                bool isArrayBin, bool isWildcard, AstNodeExpr* iffp)
         : ASTGEN_SUPER_CoverBin(fl)
         , m_name{name}
         , m_binsType{type}
-        , m_isArray{isArrayBin} {
+        , m_isArray{isArrayBin}
+        , m_isWildcard{isWildcard} {
         UASSERT(transp, "AstCoverBin transition constructor requires non-null transp");
         addTransp(transp);
+        this->iffp(iffp);
     }
     ASTGEN_MEMBERS_AstCoverBin;
     void dump(std::ostream& str) const override;
@@ -1167,6 +1171,8 @@ public:
     string name() const override VL_MT_STABLE { return m_name; }
     VCoverBinsType binsType() const { return m_binsType; }
     bool isDefault() const { return m_isDefault; }
+    bool isSequence() const { return m_isSequence; }
+    void isSequence(bool flag) { m_isSequence = flag; }
     bool isWildcard() const { return m_isWildcard; }
     bool isArray() const { return m_isArray; }
     void isArray(bool flag) { m_isArray = flag; }
@@ -1176,7 +1182,8 @@ public:
         const AstCoverBin* const asamep = VN_DBG_AS(samep, CoverBin);
         return m_name == asamep->m_name && m_binsType.m_e == asamep->m_binsType.m_e
                && m_isArray == asamep->m_isArray && m_isDefault == asamep->m_isDefault
-               && m_isWildcard == asamep->m_isWildcard && m_isSetExpr == asamep->m_isSetExpr;
+               && m_isSequence == asamep->m_isSequence && m_isWildcard == asamep->m_isWildcard
+               && m_isSetExpr == asamep->m_isSetExpr;
     }  // LCOV_EXCL_STOP
 };
 class AstCoverBinsof final : public AstNode {
@@ -1307,19 +1314,28 @@ public:
     }  // LCOV_EXCL_STOP
 };
 class AstCoverTransItem final : public AstNode {
-    // Represents a single transition item: value or value[*N] or value[->N] or value[=N]
+    // Represents a single transition item: values, or repeated values[*N], values[->N], or
+    // values[=N], with a count of N or of a range N:M
     // @astgen op1 := valuesp : List[AstNode]
-    // @astgen op2 := repMinp : Optional[AstNodeExpr]
-    // @astgen op3 := repMaxp : Optional[AstNodeExpr]
+    // @astgen op2 := repMinp : Optional[AstNodeExpr]  // Repetition count, or least one
+    // @astgen op3 := repMaxp : Optional[AstNodeExpr]  // Greatest repetition count of a range
     const VTransRepType m_repType;
 
 public:
-    AstCoverTransItem(FileLine* fl, AstNode* valuesp, VTransRepType repType = VTransRepType::NONE)
+    AstCoverTransItem(FileLine* fl, AstNode* valuesp, VTransRepType repType = VTransRepType::NONE,
+                      AstNodeExpr* repMinp = nullptr, AstNodeExpr* repMaxp = nullptr)
         : ASTGEN_SUPER_CoverTransItem(fl)
         , m_repType{repType} {
         addValuesp(valuesp);
+        this->repMinp(repMinp);
+        this->repMaxp(repMaxp);
     }
     ASTGEN_MEMBERS_AstCoverTransItem;
+    VTransRepType repType() const { return m_repType; }
+    // Samples of other values may come between the repetitions, so are not bounded in number
+    bool isUnbounded() const {
+        return m_repType == VTransRepType::GOTO || m_repType == VTransRepType::NONCONS;
+    }
     void dump(std::ostream& str) const override;
     void dumpJson(std::ostream& str) const override;
 };

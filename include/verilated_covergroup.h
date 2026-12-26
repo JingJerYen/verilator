@@ -118,11 +118,21 @@ class VlCoverpoint VL_NOT_FINAL : public VlCoverpointIf {
         uint32_t m_words;  // Words of each value
         std::vector<EData> m_values;  // Each item's values, ascending, item after item
         std::vector<uint32_t> m_ends;  // Number of values to each item's end
-        std::vector<uint32_t> m_active;  // Lengths of the partial matches the samples end with
-        std::vector<uint32_t> m_next;  // m_active for the next sample, being computed
+        struct Partial final {
+            uint32_t m_length;  // Items matched
+            uint32_t m_index;  // Position, of the last item varying fastest, among the choices of
+                               // a value of each item matched; wraps for more than 32 bits
+        };
+        std::vector<Partial> m_active;  // Partial matches the samples end with, longest first
+        std::vector<Partial> m_next;  // m_active for the next sample, being computed
+        uint32_t m_index = 0;  // Partial::m_index of the last complete match
         explicit Transition(uint32_t words)
             : m_words{words} {}
-        bool matches(uint32_t item, WDataInP valuep) const;  // Whether item 'item' holds it
+        // Position of the value among those of item 'item', or their number if it is of none
+        uint32_t find(uint32_t item, WDataInP valuep) const;
+        uint32_t size(uint32_t item) const {  // Number of values of item 'item'
+            return m_ends[item] - (item ? m_ends[item - 1] : 0);
+        }
     };
     std::vector<Transition> m_transitions;  // In transitionAdd() order
     friend class VlCoverCrossDyn;
@@ -236,9 +246,9 @@ public:
     /// sizedFinish())
     void withFinish(VlCovBinKind kind, QData count, bool positive, const char* name,
                     const char* file, int line, int col);
-    // Add a transition sequence too long for generated matching, of values of 'words' words,
-    // numbered from 0 in the order added, which transitionSample() matches from a table of
-    // its values that transitionTable() gives.
+    // Add a transition sequence too long for generated matching, or of an array of transition
+    // bins, of values of 'words' words, numbered from 0 in the order added, which
+    // transitionSample() matches from a table of its values that transitionTable() gives.
     void transitionAdd(uint32_t words) { m_transitions.emplace_back(words); }
     // Append items to the transition sequence added last: each is its number of values, then
     // the values, ascending.
@@ -260,6 +270,14 @@ public:
     // recurs in it, as in a periodic one.
     bool transitionSample(uint32_t seq, QData value);
     bool transitionSampleW(uint32_t seq, WDataInP valuep);
+    // Position of the values that last completed transition sequence 'seq' among the choices of
+    // a value of each item, the last item varying fastest: its bin in an array of bins
+    uint32_t transitionIndex(uint32_t seq) const { return m_transitions[seq].m_index; }
+    // Whether the last samples, more than one, partially match transition sequence 'seq'
+    bool transitionPending(uint32_t seq) const {
+        const Transition& sequence = m_transitions[seq];
+        return !sequence.m_active.empty() && sequence.m_active.front().m_length > 1;
+    }
     // incrementBin (Normal bin: count + hit-list append) lives in VlCoverpointT<MaxHits>,
     // where MaxHits is the gen-time max per-sample bin overlap.
 

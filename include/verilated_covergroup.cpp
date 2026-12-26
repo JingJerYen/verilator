@@ -1177,31 +1177,36 @@ void VlCoverpoint::transitionTable(std::initializer_list<EData> items) {
 }
 
 VL_ATTR_ALWINLINE
-bool VlCoverpoint::Transition::matches(uint32_t item, WDataInP valuep) const {
+uint32_t VlCoverpoint::Transition::find(uint32_t item, WDataInP valuep) const {
     // The item's values ascend: binary search them, comparing each from its top word
-    uint32_t lo = item ? m_ends[item - 1] : 0;
+    const uint32_t first = item ? m_ends[item - 1] : 0;
+    uint32_t lo = first;
     uint32_t hi = m_ends[item];
     // A value of one word, of a coverpoint of up to 32 bits, compares directly
     if (m_words == 1) {
-        return std::binary_search(m_values.data() + lo, m_values.data() + hi, valuep[0]);
+        const EData* const beginp = m_values.data() + lo;
+        const EData* const endp = m_values.data() + hi;
+        const EData* const foundp = std::lower_bound(beginp, endp, valuep[0]);
+        return static_cast<uint32_t>((foundp != endp && *foundp == valuep[0] ? foundp : endp)
+                                     - beginp);
     }
     while (lo < hi) {
         const uint32_t mid = lo + (hi - lo) / 2;
         const EData* const midp = m_values.data() + mid * m_words;
         uint32_t word = m_words - 1;
         while (word && midp[word] == valuep[word]) --word;
-        if (midp[word] == valuep[word]) return true;
+        if (midp[word] == valuep[word]) return mid - first;
         if (midp[word] < valuep[word]) {
             lo = mid + 1;
         } else {
             hi = mid;
         }
     }
-    return false;
+    return size(item);
 }
 
 bool VlCoverpoint::transitionSample(uint32_t seq, QData value) {
-    // As words, for two stores per sample; matches() compares a value of one word directly
+    // As words, for two stores per sample; find() compares a value of one word directly
     VlWide<VL_WQ_WORDS_E> words;
     VL_SET_WQ(words, value);
     return transitionSampleW(seq, words);
@@ -1213,15 +1218,20 @@ bool VlCoverpoint::transitionSampleW(uint32_t seq, WDataInP valuep) {
     // held one; a value the first item holds also starts a partial match
     bool complete = false;
     sequence.m_next.clear();
-    for (const uint32_t length : sequence.m_active) {
-        if (!sequence.matches(length, valuep)) continue;
-        if (length + 1 == sequence.m_ends.size()) {
+    for (const Transition::Partial& partial : sequence.m_active) {
+        const uint32_t size = sequence.size(partial.m_length);
+        const uint32_t found = sequence.find(partial.m_length, valuep);
+        if (found == size) continue;
+        const uint32_t index = partial.m_index * size + found;
+        if (partial.m_length + 1 == sequence.m_ends.size()) {
+            sequence.m_index = index;
             complete = true;
         } else {
-            sequence.m_next.push_back(length + 1);
+            sequence.m_next.push_back({partial.m_length + 1, index});
         }
     }
-    if (sequence.matches(0, valuep)) sequence.m_next.push_back(1);
+    const uint32_t found = sequence.find(0, valuep);
+    if (found != sequence.size(0)) sequence.m_next.push_back({1, found});
     sequence.m_active.swap(sequence.m_next);
     return complete;
 }

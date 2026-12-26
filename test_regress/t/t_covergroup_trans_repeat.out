@@ -1,0 +1,96 @@
+t.cg_array.cp_array.counts[-1=>-1=>-1]: 1
+t.cg_array.cp_array.counts[-1=>-1]: 2
+t.cg_array.cp_array.gated[-1=>-1]: 1
+t.cg_array.cp_array.gated[2=>1]: 1
+t.cg_array.cp_array.ignored[1=>2] [ignore]: 1
+t.cg_array.cp_array.ignored[1=>3] [ignore]: 0
+t.cg_array.cp_array.lists[0=>1]: 1
+t.cg_array.cp_array.lists[0=>2]: 1
+t.cg_array.cp_array.lists[1=>1]: 0
+t.cg_array.cp_array.lists[1=>2]: 1
+t.cg_array.cp_array.mixed[0=>1=>1]: 0
+t.cg_array.cp_array.mixed[0=>1=>2]: 1
+t.cg_array.cp_array.mixed[0=>1]: 1
+t.cg_array.cp_array.mixed[0=>2=>1]: 0
+t.cg_array.cp_array.mixed[0=>2=>2]: 1
+t.cg_array.cp_array.mixed[0=>2]: 1
+t.cg_array.cp_array.mixed[2=>-1]: 1
+t.cg_array.cp_array.outside[2=>2]: 1
+t.cg_array.cp_b.auto_0: 5
+t.cg_array.cp_b.auto_1: 6
+t.cg_array.cx.<counts[-1=>-1=>-1],auto_0> [cross]: 0
+t.cg_array.cx.<counts[-1=>-1=>-1],auto_1> [cross]: 1
+t.cg_array.cx.<counts[-1=>-1],auto_0> [cross]: 1
+t.cg_array.cx.<counts[-1=>-1],auto_1> [cross]: 1
+t.cg_array.cx.ones [cross]: 1
+t.cg_array.cx.rest [ignore,cross]: 7
+t.cg_array.cx.twos [cross]: 2
+t.cg_default.cp_alone.every [default]: 14
+t.cg_default.cp_alone.illegal [illegal]: 0
+t.cg_default.cp_array.array[0=>1=>2]: 1
+t.cg_default.cp_array.array[0=>1=>3]: 1
+t.cg_default.cp_array.array[4=>4]: 2
+t.cg_default.cp_array.array[4=>5]: 0
+t.cg_default.cp_array.array[5=>4]: 1
+t.cg_default.cp_array.array[5=>5]: 1
+t.cg_default.cp_array.gated [default]: 1
+t.cg_default.cp_goto.again: 0
+t.cg_default.cp_goto.other [default]: 1
+t.cg_default.cp_goto.to7: 1
+t.cg_default.cp_scalar.again: 2
+t.cg_default.cp_scalar.gated: 0
+t.cg_default.cp_scalar.ignored [ignore]: 2
+t.cg_default.cp_scalar.other [default]: 6
+t.cg_default.cp_scalar.triple: 1
+t.cg_default.cp_scalar.value: 1
+t.cg_default.cp_scalar.value_other [default]: 14
+t.cg_guard.cp_bin.ignored [ignore]: 1
+t.cg_guard.cp_bin.illegal [illegal]: 0
+t.cg_guard.cp_bin.pair: 1
+t.cg_guard.cp_bin.triple: 1
+t.cg_guard.cp_point.goto_skip: 1
+t.cg_guard.cp_point.sequences [default]: 2
+t.cg_guard.cp_point.skip: 1
+t.cg_repeat.cp_consec.four: 1
+t.cg_repeat.cp_consec.inner: 2
+t.cg_repeat.cp_consec.last: 3
+t.cg_repeat.cp_consec.twice: 4
+t.cg_repeat.cp_consec.two: 4
+t.cg_repeat.cp_consec.two_to_three: 4
+t.cg_repeat.cp_goto.first: 1
+t.cg_repeat.cp_goto.one: 3
+t.cg_repeat.cp_goto.ranged: 1
+t.cg_repeat.cp_goto.two: 1
+t.cg_repeat.cp_goto.two_items: 1
+t.cg_repeat.cp_goto.two_last: 2
+t.cg_repeat.cp_items.open: 3
+t.cg_repeat.cp_items.ored: 5
+t.cg_repeat.cp_items.ranges: 5
+t.cg_repeat.cp_items.values: 5
+t.cg_repeat.cp_nonconsec.first: 3
+t.cg_repeat.cp_nonconsec.one: 3
+t.cg_repeat.cp_nonconsec.ranged: 3
+t.cg_repeat.cp_nonconsec.two: 2
+t.cg_wide.cp_wide.array[0=>590295810358705651712]: 0
+t.cg_wide.cp_wide.array[0=>5]: 0
+t.cg_wide.cp_wide.array[1=>590295810358705651712]: 1
+t.cg_wide.cp_wide.array[1=>5]: 1
+t.cg_wide.cp_wide.gaps: 1
+t.cg_wide.cp_wide.long: 1
+t.cg_wide.cp_wide.longer: 0
+t.cg_wide.cp_wide.no_gaps: 0
+t.cg_wide.cp_wide.top: 1
+t.cg_wild.cp_wild.array[3=>0]: 0
+t.cg_wild.cp_wild.array[3=>1]: 0
+t.cg_wild.cp_wild.array[3=>4]: 0
+t.cg_wild.cp_wild.array[3=>5]: 1
+t.cg_wild.cp_wild.array[7=>0]: 1
+t.cg_wild.cp_wild.array[7=>1]: 0
+t.cg_wild.cp_wild.array[7=>4]: 0
+t.cg_wild.cp_wild.array[7=>5]: 0
+t.cg_wild.cp_wild.gated: 1
+t.cg_wild.cp_wild.high: 2
+t.cg_wild.cp_wild.ignored[4=>6] [ignore]: 1
+t.cg_wild.cp_wild.ignored[6=>6] [ignore]: 0
+t.cg_wild.cp_wild.illegal [illegal]: 0
+t.cg_wild.cp_wild.odds: 2

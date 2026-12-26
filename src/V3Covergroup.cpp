@@ -331,6 +331,9 @@ class FunctionalCoverageVisitor final : public VNVisitor {
         BinSpan implicitAuto{0, 0, 0};  // Implicit automatic bins, each named 'auto_<i>'
         std::deque<BinRun> runs;  // Runs 'values' refers to
         uint32_t transitions = 0;  // Transition sequences the runtime matches from tables
+        // With a default sequence bin, flag of sample() that a transition bin holds the transition
+        // from the sample before
+        AstVar* heldp = nullptr;
     };
     std::map<AstVar*, CoverpointBins> m_cpBins;  // Runtime coverpoint -> binsof index ranges
     // Names of the bins declarations each coverpoint ignored, which binsof selects as no bins
@@ -551,6 +554,7 @@ class FunctionalCoverageVisitor final : public VNVisitor {
         std::map<AstCoverCross*, std::vector<AstCoverpoint*>> inputs;
         for (AstCoverpoint* const cpp : m_coverpoints) {
             checkBinNames(cpp);
+            checkTransitionBins(cpp);
             checkConstructedBins(cpp);
             if (!cpp->exprp()->dtypep()->skipRefp()->isIntegralOrPacked()) continue;
             // Bins without values leave the report (IEEE 1800-2023 19.11.1), exclusions or not.
@@ -708,6 +712,84 @@ class FunctionalCoverageVisitor final : public VNVisitor {
     void dropBins(const AstCoverpoint* coverpointp, AstCoverBin* binp) {
         m_droppedBins[coverpointp].push_back(binp->name());
         VL_DO_DANGLING(pushDeletep(binp->unlinkFrBack()), binp);
+    }
+
+    // The least and greatest number of repetitions of a transition item, which
+    // checkTransitionItem() found to be positive constants
+    static std::pair<uint32_t, uint32_t> repeatCounts(const AstCoverTransItem* itemp) {
+        if (!itemp->repMinp()) return {1, 1};
+        const uint32_t least = VN_AS(itemp->repMinp(), Const)->toUInt();
+        return {least, itemp->repMaxp() ? VN_AS(itemp->repMaxp(), Const)->toUInt() : least};
+    }
+
+    // Check the repetition of an item of transition bin 'binp'.  False after a message if the
+    // bin cannot be implemented.
+    static bool checkTransitionItem(const AstCoverBin* binp, const AstCoverTransItem* itemp) {
+        for (const AstNodeExpr* const countp : {itemp->repMinp(), itemp->repMaxp()}) {
+            if (!countp) continue;
+            const AstConst* const constp = VN_CAST(countp, Const);
+            if (!constp) {
+                countp->v3error("Transition repetition count must be a constant "
+                                "(IEEE 1800-2023 19.5.2)");
+                return false;
+            }
+            if (constp->num().isEqZero()) {
+                countp->v3warn(COVERIGN, "Unsupported: transition repetition of zero samples; bin "
+                                             << binp->prettyNameQ() << " ignored");
+                return false;
+            }
+            if (!checkCount(countp, "Transition repetition count", "19.5.2")) return false;
+            if (constCount(constp) > v3Global.opt.maxNumWidth()) {
+                countp->v3warn(COVERIGN, "Unsupported: transition repetition of more than "
+                                         "--max-num-width of "
+                                             << v3Global.opt.maxNumWidth() << " samples; bin "
+                                             << binp->prettyNameQ() << " ignored");
+                return false;
+            }
+        }
+        const std::pair<uint32_t, uint32_t> counts = repeatCounts(itemp);
+        if (counts.first > counts.second) {
+            itemp->repMinp()->v3error("Transition repetition range has a greatest count of "
+                                      << counts.second << " below its least of " << counts.first
+                                      << " (IEEE 1800-2023 16.9.2)");
+            return false;
+        }
+        if (!itemp->isUnbounded()) return true;
+        const char* const clausep = binp->binsType() == VCoverBinsType::BINS_IGNORE    ? "19.5.5"
+                                    : binp->binsType() == VCoverBinsType::BINS_ILLEGAL ? "19.5.6"
+                                    : binp->isArray()                                  ? "19.5.2"
+                                                                                       : nullptr;
+        if (!clausep) return true;
+        itemp->v3error("Transition repetition '"
+                       << itemp->repType().ascii()
+                       << "' is of unbounded length, so not allowed in "
+                       << (binp->binsType().binIsNormal() ? "an array of bins"
+                                                          : binp->binsType().verilogKwd())
+                       << " (IEEE 1800-2023 " << clausep << ")");
+        return false;
+    }
+
+    // Check the transition bins of a coverpoint, and drop those that cannot be implemented
+    void checkTransitionBins(AstCoverpoint* coverpointp) {
+        for (AstNode* const nodep : coverpointp->binspList()) {
+            AstCoverBin* const binp = VN_AS(nodep, CoverBin);
+            bool valid = true;
+            for (const AstCoverTransSet* const setp : binp->transpList()) {
+                uint64_t least = 0;  // Least number of samples of the sequence
+                for (const AstCoverTransItem* const itemp : setp->itemspList()) {
+                    valid &= checkTransitionItem(binp, itemp);
+                    if (!valid) break;
+                    least += repeatCounts(itemp).first;
+                }
+                if (valid && least < 2) {
+                    binp->v3error("Transition requires at least two values");
+                    valid = false;
+                }
+            }
+            if (valid) continue;
+            if (binp->binsType().binIsNormal()) coverpointp->user2(true);
+            dropBins(coverpointp, binp);
+        }
     }
 
     // Validate the count even when an unsupported bins declaration will be dropped.
@@ -993,8 +1075,8 @@ class FunctionalCoverageVisitor final : public VNVisitor {
         }
     }
 
-    // Create a member holding the partial matches of a transition sequence of 'binp' (see
-    // generateSingleTransitionCode), initially none
+    // Create a member of 'width' bits, initially zero, holding what a transition bin or default
+    // sequence bin 'binp' keeps of the samples so far
     AstVar* createSequenceStateVar(AstCoverpoint* coverpointp, AstCoverBin* binp, int width) {
         FileLine* const fl = binp->fileline();
         AstVar* const stateVarp = new AstVar{
@@ -1115,9 +1197,10 @@ class FunctionalCoverageVisitor final : public VNVisitor {
             const AstCoverBin* const binp = VN_AS(nodep, CoverBin);
             if (!binp->binsType().binIsNormal()) continue;
             if (binp->transp()) {
-                bool possible = false;
+                // An array has a bin only for each transition of coverpoint values
+                bool possible = binp->isArray();
                 for (AstCoverTransSet* const setp : binp->transpList()) {
-                    possible |= transitionPossible(setp, exprp);
+                    possible |= transitionPossible(binp, setp, exprp);
                 }
                 if (!possible) return true;
                 continue;
@@ -1275,6 +1358,24 @@ class FunctionalCoverageVisitor final : public VNVisitor {
         return true;
     }
 
+    // An upper bound of the bins of a transition bins declaration that one sample may complete.
+    // Of an array, that is a bin for each choice of repetition counts, as a sample completes at
+    // most one of the transitions of the same length that a transition set gives.
+    static uint32_t transitionLengths(const AstCoverBin* binp) {
+        if (!binp->isArray()) return 1;
+        const uint64_t limit = v3Global.opt.coverageMaxBins();
+        uint64_t total = 0;
+        for (const AstCoverTransSet* const setp : binp->transpList()) {
+            uint64_t lengths = 1;
+            for (const AstCoverTransItem* const itemp : setp->itemspList()) {
+                const std::pair<uint32_t, uint32_t> counts = repeatCounts(itemp);
+                lengths = std::min(limit, lengths * (counts.second - counts.first + 1));
+            }
+            total = std::min(limit, total + lengths);
+        }
+        return static_cast<uint32_t>(std::max<uint64_t>(1, total));
+    }
+
     // Append one Normal bin's cross-slot interval-sets to `bins` and bump `slotCount` by an upper
     // bound of the bin's slots holding one value.  Returns false if any part isn't statically
     // enumerable (the caller then falls back to the always-safe slot count).  A non-array bin
@@ -1287,6 +1388,10 @@ class FunctionalCoverageVisitor final : public VNVisitor {
             ++slotCount;
             bins.push_back({{0, maxVal}});
             return exprp->width() <= 64;
+        }
+        if (cbinp->transp()) {
+            slotCount += static_cast<int>(transitionLengths(cbinp));
+            return false;
         }
         if (binWith(cbinp)) {
             // A value is in one bin of a filter's, but of a sized array, in one for each range
@@ -1779,14 +1884,6 @@ class FunctionalCoverageVisitor final : public VNVisitor {
             ->makeStmt();
     }
 
-    // Emit 'if (iff && cond) m_cp.incrementBin(idx);' (or recordHit, + illegal action) in sample()
-    // Where a bin's hit is recorded in the runtime VlCoverpoint member.
-    struct ConvBinTarget final {
-        AstVar* cpVarp;  // the __Vcp_<coverpoint> member
-        uint32_t idx;  // bin index within that coverpoint
-        bool isNormal;  // Normal -> incrementBin (count + cross hit list); else recordHit (count)
-    };
-
     // Emit 'this->m_cp.incrementBin(idx);' (Normal) or '.recordHit(idx);'
     // (ignore/illegal/default).
     AstNodeStmt* makeRuntimeBinHit(FileLine* fl, AstVar* cpVarp, AstNodeExpr* idxp,
@@ -1797,18 +1894,13 @@ class FunctionalCoverageVisitor final : public VNVisitor {
                         {idxp})
             ->makeStmt();
     }
-    AstNodeStmt* makeRuntimeBinHit(FileLine* fl, const ConvBinTarget& tgt) {
-        return makeRuntimeBinHit(fl, tgt.cpVarp, cnum(fl, static_cast<uint32_t>(tgt.idx)),
-                                 tgt.isNormal);
-    }
-
     // The condition under which a bin counts a sample: condp, and the bin's iff, and for a
     // Normal or default state bin, that the value is not excluded
     AstNodeExpr* binCondition(AstCoverBin* binp, AstVar* cpVarp, AstNodeExpr* condp) {
         FileLine* const fl = binp->fileline();
         if (binp->iffp()) condp = new AstLogAnd{fl, binp->iffp()->cloneTree(false), condp};
         const auto excluded = m_excludedVars.find(cpVarp);
-        if (excluded != m_excludedVars.end() && !binp->transp()
+        if (excluded != m_excludedVars.end() && !binp->transp() && !binp->isSequence()
             && (binp->binsType().binIsNormal() || binp->isDefault())) {
             condp = new AstLogAnd{
                 fl, new AstNot{fl, new AstVarRef{fl, excluded->second, VAccess::READ}}, condp};
@@ -1816,14 +1908,16 @@ class FunctionalCoverageVisitor final : public VNVisitor {
         return condp;
     }
 
+    // Emit 'if (iff && cond) m_cp.incrementBin(idx);' (or recordHit, + illegal action) in sample()
     void emitConvHitIf(AstCoverpoint* coverpointp, AstCoverBin* binp, AstVar* cpVarp,
                        AstNodeExpr* idxp, AstNodeExpr* condp) {
         FileLine* const fl = binp->fileline();
         AstNodeStmt* actionp = makeRuntimeBinHit(fl, cpVarp, idxp, binp->binsType().binIsNormal());
         if (binp->binsType() == VCoverBinsType::BINS_ILLEGAL) {
-            actionp->addNext(makeIllegalBinAction(fl, "Illegal bin " + binp->prettyNameQ()
-                                                          + " hit in coverpoint "
-                                                          + coverpointp->prettyNameQ()));
+            actionp->addNext(makeIllegalBinAction(
+                fl, std::string{binp->transp() ? "Illegal transition bin " : "Illegal bin "}
+                        + binp->prettyNameQ() + " hit in coverpoint "
+                        + coverpointp->prettyNameQ()));
         }
         UASSERT_OBJ(m_sampleFuncp, binp, "sample() CFunc not set for coverpoint");
         addSampleStmt(new AstIf{fl, binCondition(binp, cpVarp, condp), actionp, nullptr});
@@ -2266,39 +2360,184 @@ class FunctionalCoverageVisitor final : public VNVisitor {
         emitConvHitIf(coverpointp, binp, cpVarp, runBinIndex(fl, exprp, run), condp);
     }
 
+    // OR a condition into a flag of sample()
+    void addSampleFlag(FileLine* fl, AstVar* flagp, AstNodeExpr* condp) {
+        addSampleStmt(
+            new AstAssign{fl, new AstVarRef{fl, flagp, VAccess::WRITE},
+                          new AstOr{fl, new AstVarRef{fl, flagp, VAccess::READ}, condp}});
+    }
+
+    // Declare a flag of sample(), initially clear
+    AstVar* newSampleFlag(FileLine* fl, const string& name, AstNodeDType* dtypep) {
+        AstVar* const varp = new AstVar{fl, VVarType::BLOCKTEMP, name, dtypep};
+        varp->funcLocal(true);
+        m_sampleFuncp->addDeclsp(varp);
+        addSampleStmt(new AstAssign{fl, new AstVarRef{fl, varp, VAccess::WRITE},
+                                    new AstConst{fl, AstConst::BitFalse{}}});
+        return varp;
+    }
+
     // Emit a transition bin's sample() code.  Its sequences each note in a flag whether this
     // sample completes them, so the bin counts the sample once however many do (IEEE 1800-2023
     // 19.5.2):
     //   hit = 0; <sequences>
-    //   if (hit) { m_cp.incrementBin/recordHit(idx); [illegal: $error; $stop] }
-    void generateTransitionBin(AstCoverpoint* coverpointp, AstCoverBin* binp, AstNodeExpr* exprp,
-                               const ConvBinTarget& tgt) {
-        if (!exprp->dtypep()->skipRefp()->isIntegralOrPacked()) {
-            binTypeError(binp, exprp);
-            return;
-        }
+    //   if (iff && hit) { m_cp.incrementBin/recordHit(idx); [illegal: $error; $stop] }
+    void generateTransitionBin(AstCoverpoint* coverpointp, AstCoverBin* binp, AstVar* cpVarp,
+                               AstNodeExpr* exprp, uint32_t idx) {
         FileLine* const fl = binp->fileline();
-        UASSERT_OBJ(m_sampleFuncp, binp, "sample() CFunc not set for transition bin");
         AstVar* const hitVarp
-            = new AstVar{fl, VVarType::BLOCKTEMP,
-                         "__VcpTransHit_" + sanitizeGeneratedName(coverpointp->name()) + "_"
-                             + cvtToStr(tgt.idx),
-                         binp->findBitDType()};
-        hitVarp->funcLocal(true);
-        m_sampleFuncp->addDeclsp(hitVarp);
-        addSampleStmt(new AstAssign{fl, new AstVarRef{fl, hitVarp, VAccess::WRITE},
-                                    new AstConst{fl, AstConst::BitFalse{}}});
-        for (AstNode* const setp : binp->transpList()) {
-            generateSingleTransitionCode(coverpointp, binp, exprp, hitVarp,
-                                         VN_AS(setp, CoverTransSet));
+            = newSampleFlag(fl,
+                            "__VcpTransHit_" + sanitizeGeneratedName(coverpointp->name()) + "_"
+                                + std::to_string(idx),
+                            binp->findBitDType());
+        for (AstCoverTransSet* const setp : binp->transpList()) {
+            generateSingleTransitionCode(coverpointp, binp, exprp, hitVarp, setp);
         }
-        AstNodeStmt* const actionp = makeRuntimeBinHit(fl, tgt);
-        if (binp->binsType() == VCoverBinsType::BINS_ILLEGAL) {
-            actionp->addNext(makeIllegalBinAction(
-                fl, "Illegal transition bin " + binp->prettyNameQ() + " hit in coverpoint "
-                        + coverpointp->prettyNameQ()));
+        if (AstVar* const heldp = m_cpBins.at(cpVarp).heldp) {
+            addSampleFlag(fl, heldp, new AstVarRef{fl, hitVarp, VAccess::READ});
         }
-        addSampleStmt(new AstIf{fl, new AstVarRef{fl, hitVarp, VAccess::READ}, actionp, nullptr});
+        emitConvHitIf(coverpointp, binp, cpVarp, cnum(fl, idx),
+                      new AstVarRef{fl, hitVarp, VAccess::READ});
+    }
+
+    // The transitions of an array of transition bins, a bin for each (IEEE 1800-2023 19.5.2)
+    struct TransitionArray final {
+        using Values = std::vector<V3Number>;
+        struct Sequence final {
+            std::vector<const Values*> m_values;  // Values of each sample, repetitions included
+            uint32_t m_count;  // Transitions, of a value of each sample
+        };
+        std::deque<Values> m_values;  // Values of each item; a deque, as sequences refer to them
+        std::vector<Sequence> m_sequences;  // One for each choice of repetition counts
+        uint32_t m_count = 0;  // Transitions of all sequences
+    };
+
+    // Append the sequences of one transition set to an array's.  False if it has more than
+    // --coverage-max-bins transitions, or a value that is not a resolved constant.
+    static bool addTransitionArraySet(const AstCoverBin* binp, const AstCoverTransSet* setp,
+                                      AstNodeExpr* exprp, TransitionArray& array) {
+        const uint32_t limit = v3Global.opt.coverageMaxBins();
+        std::vector<TransitionArray::Sequence> sequences{{{}, 1}};
+        for (const AstCoverTransItem* const itemp : setp->itemspList()) {
+            array.m_values.emplace_back();
+            TransitionArray::Values& values = array.m_values.back();
+            if (!transitionItemValues(binp, itemp, exprp, limit, values)) return false;
+            if (values.empty()) return true;  // No transition of coverpoint values
+            const std::pair<uint32_t, uint32_t> counts = repeatCounts(itemp);
+            std::vector<TransitionArray::Sequence> extended;
+            for (const TransitionArray::Sequence& prefix : sequences) {
+                TransitionArray::Sequence sequence = prefix;
+                for (uint32_t n = 1; n <= counts.second; ++n) {
+                    const uint64_t count = uint64_t{sequence.m_count} * values.size();
+                    if (count > limit || extended.size() >= limit) return false;
+                    sequence.m_count = static_cast<uint32_t>(count);
+                    sequence.m_values.push_back(&values);
+                    if (n >= counts.first) extended.push_back(sequence);
+                }
+            }
+            sequences = std::move(extended);
+        }
+        for (TransitionArray::Sequence& sequence : sequences) {
+            if (sequence.m_count > limit - array.m_count) return false;
+            array.m_count += sequence.m_count;
+            array.m_sequences.push_back(std::move(sequence));
+        }
+        return true;
+    }
+
+    // Generate an array of transition bins, from runtime index 'idx': the runtime matches each
+    // sequence from a table of its values, so sample() does not grow with the number of bins.
+    // Returns the number of bins, or 0 if none, also when the array is ignored.
+    uint32_t generateTransitionArray(AstCoverpoint* coverpointp, AstCoverBin* binp, AstVar* cpVarp,
+                                     AstNodeExpr* exprp, uint32_t idx,
+                                     std::vector<AstNodeStmt*>& namerStmts,
+                                     std::vector<AstNodeExpr*>& lastValues) {
+        FileLine* const fl = binp->fileline();
+        TransitionArray array;
+        for (const AstCoverTransSet* const setp : binp->transpList()) {
+            if (addTransitionArraySet(binp, setp, exprp, array)) continue;
+            // Building the conditions reports the values that are not resolved constants
+            const int errorsBefore = V3Error::errorCount();
+            for (AstCoverTransItem* const itemp : setp->itemspList()) {
+                AstNodeExpr* const condp = buildTransitionItemCondition(binp, itemp, exprp);
+                VL_DO_DANGLING(pushDeletep(condp), condp);
+            }
+            if (V3Error::errorCount() == errorsBefore) {
+                binp->v3warn(COVERIGN, "Unsupported: array 'bins' of more than "
+                                           << v3Global.opt.coverageMaxBins()
+                                           << " transitions; bin " << binp->prettyNameQ()
+                                           << " ignored\n"
+                                           << binp->warnMore()
+                                           << "... Suggest a larger --coverage-max-bins");
+            }
+            array = TransitionArray{};
+            break;
+        }
+        if (!array.m_count) {
+            m_droppedBins[coverpointp].push_back(binp->name());
+            return 0;
+        }
+
+        // A bin is named by its transition (IEEE 1800-2023 19.5.2).  The runtime numbers a
+        // sequence's transitions with the last sample's value varying fastest.
+        std::vector<std::string> names;
+        for (const TransitionArray::Sequence& sequence : array.m_sequences) {
+            for (uint32_t bin = 0; bin < sequence.m_count; ++bin) {
+                std::string name;
+                uint32_t rest = bin;
+                for (size_t i = sequence.m_values.size(); i-- > 0;) {
+                    const TransitionArray::Values& values = *sequence.m_values[i];
+                    const V3Number& value = values[rest % values.size()];
+                    rest /= values.size();
+                    if (i + 1 == sequence.m_values.size()) {
+                        lastValues.push_back(newValueConst(fl, value, exprp));
+                    } else {
+                        name.insert(0, "=>");
+                    }
+                    name.insert(0, exprp->isSigned() ? value.toDecimalS() : value.toDecimalU());
+                }
+                names.push_back(name);
+            }
+        }
+        // The cross selections and value metadata of this covergroup still read the values
+        m_detachedValues.insert(m_detachedValues.end(), lastValues.begin(), lastValues.end());
+        namerStmts.push_back(makeNamer(cpVarp, binp, array.m_count, idx, lastValues, names));
+
+        uint32_t first = idx;
+        for (const TransitionArray::Sequence& sequence : array.m_sequences) {
+            AstVar* const hitVarp
+                = newSampleFlag(fl,
+                                "__VcpTransHit_" + sanitizeGeneratedName(coverpointp->name()) + "_"
+                                    + std::to_string(first),
+                                binp->findBitDType());
+            const uint32_t seq
+                = generateTransitionTable(cpVarp, fl, exprp, sequence.m_values, hitVarp);
+            if (AstVar* const heldp = m_cpBins.at(cpVarp).heldp) {
+                addSampleFlag(fl, heldp, new AstVarRef{fl, hitVarp, VAccess::READ});
+            }
+            AstCMethodHard* const indexp
+                = itemCall(fl, cpVarp, VCMethod::COVERGROUP_TRANSITION_INDEX, {cnum(fl, seq)});
+            indexp->dtypeSetUInt32();
+            emitConvHitIf(coverpointp, binp, cpVarp, new AstAdd{fl, cnum(fl, first), indexp},
+                          new AstVarRef{fl, hitVarp, VAccess::READ});
+            first += sequence.m_count;
+        }
+        return array.m_count;
+    }
+
+    // Emit a default sequence bin's sample() code.  It counts a sample whose transition from the
+    // sample before is of no transition bin: one that neither completes a sequence, nor extends
+    // a partial match (IEEE 1800-2023 19.5.2).  No sample precedes the first.
+    void generateDefaultSequenceBin(AstCoverpoint* coverpointp, AstCoverBin* binp, AstVar* cpVarp,
+                                    uint32_t idx) {
+        FileLine* const fl = binp->fileline();
+        AstVar* const sampledp = createSequenceStateVar(coverpointp, binp, 1);
+        emitConvHitIf(coverpointp, binp, cpVarp, cnum(fl, idx),
+                      new AstAnd{fl, new AstVarRef{fl, sampledp, VAccess::READ},
+                                 new AstNot{fl, new AstVarRef{fl, m_cpBins.at(cpVarp).heldp,
+                                                              VAccess::READ}}});
+        addSampleStmt(new AstAssign{fl, new AstVarRef{fl, sampledp, VAccess::WRITE},
+                                    new AstConst{fl, AstConst::BitTrue{}}});
     }
 
     // Route a coverpoint through a VlCoverpoint member: emit the member, its sample()
@@ -2350,6 +2589,14 @@ class FunctionalCoverageVisitor final : public VNVisitor {
             m_excludedVars.emplace(cpVarp, excludedp);
         }
 
+        for (const AstNode* const nodep : coverpointp->binspList()) {
+            if (!VN_AS(nodep, CoverBin)->isSequence()) continue;
+            m_cpBins.at(cpVarp).heldp
+                = newSampleFlag(fl, "__VcpTransHeld_" + sanitizeGeneratedName(coverpointp->name()),
+                                coverpointp->findBitDType());
+            break;
+        }
+
         // Walk bins (non-default, then default), assigning sequential indices that match the
         // namer append order; emit sample increments and collect namer statements.  Constructed
         // bins follow them all, placed when the coverpoint is constructed.
@@ -2387,20 +2634,28 @@ class FunctionalCoverageVisitor final : public VNVisitor {
                 continue;
             }
             if (cbinp->transp()) {
-                // Transition bin (incl. array transition 'bins t[] = (a=>b),(c=>d)' and
-                // illegal_bins/ignore_bins transitions).  All sequences of one transition bin
-                // share a bin name and merge in the coverage DB to a single point, so model
-                // them as one runtime bin incremented by any matching sequence.  The sequence
-                // matching is generated as state machines, with the hit routed to this bin's
-                // runtime slot (see generateTransitionBin).
-                namerStmts.push_back(makeNamer(cpVarp, cbinp, -1, static_cast<uint32_t>(idx)));
-                generateTransitionBin(
-                    coverpointp, cbinp, exprp,
-                    {cpVarp, static_cast<uint32_t>(idx), cbinp->binsType().binIsNormal()});
-                if (dynamic && V3Error::errorCount() == errorsBefore) {
-                    metadata.emplace_back(cbinp, static_cast<uint32_t>(idx), nullptr);
+                // The sequence matching is generated as state machines, or as tables for the
+                // runtime, with the hit routed to the runtime slot of the bin.
+                if (!exprp->dtypep()->skipRefp()->isIntegralOrPacked()) {
+                    binTypeError(cbinp, exprp);
+                    continue;
                 }
-                ++idx;
+                const uint32_t first = static_cast<uint32_t>(idx);
+                std::vector<AstNodeExpr*> lastValues{nullptr};  // Of each bin of an array
+                if (cbinp->isArray()) {
+                    lastValues.clear();
+                    idx += generateTransitionArray(coverpointp, cbinp, cpVarp, exprp, first,
+                                                   namerStmts, lastValues);
+                } else {
+                    namerStmts.push_back(makeNamer(cpVarp, cbinp, -1, first));
+                    generateTransitionBin(coverpointp, cbinp, cpVarp, exprp, first);
+                    ++idx;
+                }
+                if (dynamic && V3Error::errorCount() == errorsBefore) {
+                    for (uint32_t bin = 0; bin < lastValues.size(); ++bin) {
+                        metadata.emplace_back(cbinp, first + bin, lastValues[bin]);
+                    }
+                }
                 continue;
             }
             BinRuns plan;
@@ -2479,13 +2734,9 @@ class FunctionalCoverageVisitor final : public VNVisitor {
             && std::any_of(sizedBins.begin(), sizedBins.end(), [](const AstCoverBin* binp) {
                    return binp->binsType().binIsNormal();
                })) {
-            sizedMatchedp = new AstVar{fl, VVarType::BLOCKTEMP,
-                                       "__VcpSized_" + sanitizeGeneratedName(coverpointp->name()),
-                                       coverpointp->findBitDType()};
-            sizedMatchedp->funcLocal(true);
-            m_sampleFuncp->addDeclsp(sizedMatchedp);
-            addSampleStmt(new AstAssign{fl, new AstVarRef{fl, sizedMatchedp, VAccess::WRITE},
-                                        new AstConst{fl, AstConst::BitFalse{}}});
+            sizedMatchedp
+                = newSampleFlag(fl, "__VcpSized_" + sanitizeGeneratedName(coverpointp->name()),
+                                coverpointp->findBitDType());
         }
         for (uint32_t sized = 0; sized < sizedBins.size(); ++sized) {
             emitSizedSample(coverpointp, sizedBins[sized], cpVarp, exprp, sized, sizedMatchedp);
@@ -2493,6 +2744,12 @@ class FunctionalCoverageVisitor final : public VNVisitor {
         for (AstCoverBin* const defBinp : defaultBins) {
             FileLine* const dfl = defBinp->fileline();
             namerStmts.push_back(makeNamer(cpVarp, defBinp, -1, static_cast<uint32_t>(idx)));
+            if (defBinp->isSequence()) {
+                generateDefaultSequenceBin(coverpointp, defBinp, cpVarp,
+                                           static_cast<uint32_t>(idx));
+                ++idx;
+                continue;
+            }
             AstNodeExpr* condp = buildDefaultCondition(coverpointp, exprp, dfl);
             if (sizedMatchedp) {
                 condp = new AstLogAnd{
@@ -2665,134 +2922,266 @@ class FunctionalCoverageVisitor final : public VNVisitor {
         AstNodeExpr* condp = nullptr;
 
         for (AstNode* const valp : itemp->valuespList()) {
-            if (!VN_IS(valp, Const)) {
+            AstNodeExpr* singleCondp = nullptr;
+            if (AstInsideRange* const rangep = VN_CAST(valp, InsideRange)) {
+                singleCondp = buildRangeCondition(binp, exprp, rangep);
+            } else if (VN_IS(valp, Const)) {
+                singleCondp = buildValueCondition(binp, exprp, valp);
+            } else {
                 valp->v3error("Non-constant expression in transition bin; "
                               "values must be constants (IEEE 1800-2023 19.5)");
+            }
+            if (!singleCondp) {
+                if (condp) VL_DO_DANGLING(pushDeletep(condp), condp);
                 return new AstConst{valp->fileline(), AstConst::BitFalseErroring{}};
             }
-            AstNodeExpr* const singleCondp = buildValueCondition(binp, exprp, valp);
-            if (condp) {
-                condp = new AstOr{itemp->fileline(), condp, singleCondp};
-            } else {
-                condp = singleCondp;
-            }
+            condp = condp ? new AstOr{itemp->fileline(), condp, singleCondp} : singleCondp;
         }
         // An item without values, the parser having ignored its unsupported ranges, holds none
         return condp ? condp : new AstConst{itemp->fileline(), AstConst::BitFalse{}};
     }
 
-    // Describe a transition sequence for the runtime to match from a table of its values,
-    // resolved as buildTransitionItemCondition resolves them, and so not as wildcards: the
-    // parser drops a wildcard transition list as unsupported.  Per item, its number of values,
-    // then the values, ascending once each for a binary search, as the coverpoint's words.
-    // False for a value not a resolved constant, which the generated matching reports.
-    static bool transitionTable(AstNodeExpr* exprp, const std::vector<AstCoverTransItem*>& items,
-                                std::vector<std::string>& entries) {
+    // The coverpoint's values that a transition item holds, once each, ascending as unsigned
+    // numbers for the runtime's binary search.  False if the item holds more than 'limit', or a
+    // value not a resolved constant, which buildTransitionItemCondition reports.
+    static bool transitionItemValues(const AstCoverBin* binp, const AstCoverTransItem* itemp,
+                                     AstNodeExpr* exprp, uint32_t limit,
+                                     std::vector<V3Number>& values) {
         const auto less = [](const V3Number& lhs, const V3Number& rhs) { return lhs.isLt(rhs); };
         const auto equal
             = [](const V3Number& lhs, const V3Number& rhs) { return lhs.isCaseEq(rhs); };
-        for (const AstCoverTransItem* const itemp : items) {
-            std::vector<V3Number> values;
-            for (AstNode* const valp : itemp->valuespList()) {
-                CrossValueRange range{valp, resolveWidth(valp, exprp)};
-                if (!VN_IS(valp, Const) || !resolveValue(valp, exprp, true, false, range)) {
-                    return false;
-                }
-                if (crossRangeEmpty(range)) continue;  // No coverpoint value
-                UASSERT_OBJ(range.lo.isCaseEq(range.hi), valp, "Transition value not single");
-                values.emplace_back(valp, exprp->width());
-                values.back().opAssign(range.lo);
+        for (AstNode* const valp : itemp->valuespList()) {
+            const int width = resolveWidth(valp, exprp);
+            CrossValueRange range{valp, width};
+            if (!resolveValue(valp, exprp, true, binp->isWildcard(), range)) return false;
+            if (crossRangeEmpty(range)) continue;  // No coverpoint value
+            std::vector<std::pair<V3Number, V3Number>> runs;
+            if (range.wildcard) {
+                crossRangeRuns(range, limit, runs);
+            } else {
+                runs.emplace_back(range.lo, range.hi);
             }
-            std::sort(values.begin(), values.end(), less);
-            values.erase(std::unique(values.begin(), values.end(), equal), values.end());
-            std::string entry = cvtToStr(values.size()) + "U";
-            for (const V3Number& value : values) appendWords(entry, value, exprp);
-            entries.push_back(entry);
+            for (const std::pair<V3Number, V3Number>& run : runs) {
+                V3Number value = run.first;
+                while (true) {
+                    if (values.size() >= limit) return false;
+                    values.emplace_back(valp, exprp->width());
+                    values.back().opAssign(value);
+                    if (value.isCaseEq(run.second)) break;
+                    V3Number next{valp, width};
+                    value = next.opAdd(value, V3Number{valp, width, 1});
+                }
+            }
         }
+        std::sort(values.begin(), values.end(), less);
+        values.erase(std::unique(values.begin(), values.end(), equal), values.end());
         return true;
     }
 
+    // Generate the runtime's matching of a transition sequence from a table of the values of each
+    // sample, which costs the same however many values and transitions there are.  Sets hitVarp
+    // when the sample completes a match.  Returns the runtime's index of the sequence.
+    uint32_t generateTransitionTable(AstVar* cpVarp, FileLine* fl, AstNodeExpr* exprp,
+                                     const std::vector<const std::vector<V3Number>*>& samples,
+                                     AstVar* hitVarp) {
+        ++m_statTransitionTables;
+        const uint32_t seq = m_cpBins.at(cpVarp).transitions++;
+        m_constructorp->addStmtsp(itemCall(fl, cpVarp, VCMethod::COVERGROUP_TRANSITION_ADD,
+                                           {cnum(fl, static_cast<uint32_t>(exprp->widthWords()))})
+                                      ->makeStmt());
+        std::vector<std::string> table;  // Per sample, its number of values, then their words
+        for (const std::vector<V3Number>* const valuesp : samples) {
+            std::string entry = std::to_string(valuesp->size()) + "U";
+            for (const V3Number& value : *valuesp) appendWords(entry, value, exprp);
+            table.push_back(entry);
+        }
+        emitValueList(fl, cpVarp, VCMethod::COVERGROUP_TRANSITION_TABLE, table);
+        AstCMethodHard* const callp
+            = itemCall(fl, cpVarp,
+                       exprp->isWide() ? VCMethod::COVERGROUP_TRANSITION_SAMPLE_W
+                                       : VCMethod::COVERGROUP_TRANSITION_SAMPLE,
+                       {cnum(fl, seq), exprp->cloneTree(false)});
+        callp->dtypeSetBit();
+        addSampleFlag(fl, hitVarp, callp);
+        if (AstVar* const heldp = m_cpBins.at(cpVarp).heldp) {
+            AstCMethodHard* const pendingp
+                = itemCall(fl, cpVarp, VCMethod::COVERGROUP_TRANSITION_PENDING, {cnum(fl, seq)});
+            pendingp->dtypeSetBit();
+            addSampleFlag(fl, heldp, pendingp);
+        }
+        return seq;
+    }
+
+    // A position of a transition sequence, which one sample matches, or for a gap, any number of
+    // consecutive samples
+    struct TransitionPosition final {
+        AstCoverTransItem* m_itemp;  // Item whose values the sample holds, or in a gap does not
+        bool m_gap;  // Samples between the repetitions of '[->]' and '[=]', or that follow '[=]'
+        bool m_optional;  // A match may skip the position
+    };
+
+    // The positions of a transition sequence, its repetitions expanded
+    static std::vector<TransitionPosition> transitionPositions(const AstCoverTransSet* setp) {
+        std::vector<TransitionPosition> positions;
+        for (AstCoverTransItem* const itemp : setp->itemspList()) {
+            const std::pair<uint32_t, uint32_t> counts = repeatCounts(itemp);
+            // A match may start with any sample, so that of the first item's greatest count ends
+            // with one of its least count, which suffices.  Optional repetitions come first, so
+            // that a match leaves the item only from its last position.
+            const uint32_t greatest = positions.empty() ? counts.first : counts.second;
+            for (uint32_t n = 0; n < greatest; ++n) {
+                if (itemp->isUnbounded() && !positions.empty()) {
+                    positions.push_back({itemp, true, true});
+                }
+                positions.push_back({itemp, false, n < greatest - counts.first});
+            }
+            if (itemp->repType() == VTransRepType::NONCONS && itemp->nextp()) {
+                positions.push_back({itemp, true, true});
+            }
+        }
+        return positions;
+    }
+
     // Generate the matching of one sequence of a transition bin (see generateTransitionBin),
-    // setting hitVarp when the sample completes it.  Matches may overlap, and each counts
-    // (IEEE 1800-2023 19.5.2), so the state holds every partial match: bit k is set when the
-    // samples so far end with a match of the first k + 1 items.  No sample precedes the first,
-    // so initially none is.
+    // setting hitVarp when the sample completes it
     void generateSingleTransitionCode(AstCoverpoint* coverpointp, AstCoverBin* binp,
                                       AstNodeExpr* exprp, AstVar* hitVarp,
                                       AstCoverTransSet* transSetp) {
         UINFO(4, "      Generating code for transition sequence");
-
-        UASSERT_OBJ(
-            transSetp, binp,
-            "Transition bin has no transition set (transp() was checked before calling this)");
-
-        // Get transition items (the sequence: item1 => item2 => item3)
-        std::vector<AstCoverTransItem*> items;
-        for (AstNode* const itemp : transSetp->itemspList())
-            items.push_back(VN_AS(itemp, CoverTransItem));
-
-        if (items.empty()) {
-            binp->v3error("Transition set without items");
-            return;
-        }
-
-        if (items.size() == 1) {
-            // Single item transition not valid (need at least 2 values for =>)
-            binp->v3error("Transition requires at least two values");
-            return;
-        }
-        // Each value costs the generated matching a state bit and a comparison per sample, so
-        // the runtime matches a longer sequence, from a table of its values
-        static constexpr size_t GENERATED_MAX_VALUES = 64;
         FileLine* const fl = binp->fileline();
-        std::vector<std::string> table;
-        if (items.size() > GENERATED_MAX_VALUES && transitionTable(exprp, items, table)) {
+        AstVar* const cpVarp = m_cpVarMap.at(coverpointp->name());
+
+        // Each item costs the generated matching a comparison per sample, so the runtime matches
+        // a sequence of more, without repetitions, from a table of its values
+        static constexpr size_t GENERATED_MAX_ITEMS = 64;
+        std::vector<const AstCoverTransItem*> items;
+        bool table = true;
+        for (const AstCoverTransItem* const itemp : transSetp->itemspList()) {
+            items.push_back(itemp);
+            table &= !itemp->repMinp();
+        }
+        table &= items.size() > GENERATED_MAX_ITEMS;
+        std::deque<std::vector<V3Number>> itemValues;
+        std::vector<const std::vector<V3Number>*> samples;
+        for (size_t i = 0; table && i < items.size(); ++i) {
+            itemValues.emplace_back();
+            samples.push_back(&itemValues.back());
+            table = transitionItemValues(binp, items[i], exprp, v3Global.opt.coverageMaxBins(),
+                                         itemValues.back());
+        }
+        if (table) {
             // Every value resolved, nothing is left to report of a sequence that never completes
-            if (!transitionPossible(transSetp, exprp)) return;
-            ++m_statTransitionTables;
-            AstVar* const cpVarp = m_cpVarMap.at(coverpointp->name());
-            const uint32_t seq = m_cpBins.at(cpVarp).transitions++;
-            m_constructorp->addStmtsp(
-                itemCall(fl, cpVarp, VCMethod::COVERGROUP_TRANSITION_ADD,
-                         {cnum(fl, static_cast<uint32_t>(exprp->widthWords()))})
-                    ->makeStmt());
-            emitValueList(fl, cpVarp, VCMethod::COVERGROUP_TRANSITION_TABLE, table);
-            AstCMethodHard* const callp
-                = itemCall(fl, cpVarp,
-                           exprp->isWide() ? VCMethod::COVERGROUP_TRANSITION_SAMPLE_W
-                                           : VCMethod::COVERGROUP_TRANSITION_SAMPLE,
-                           {cnum(fl, seq), exprp->cloneTree(false)});
-            callp->dtypeSetBit();
-            addSampleStmt(
-                new AstAssign{fl, new AstVarRef{fl, hitVarp, VAccess::WRITE},
-                              new AstOr{fl, new AstVarRef{fl, hitVarp, VAccess::READ}, callp}});
+            if (!transitionPossible(binp, transSetp, exprp)) return;
+            generateTransitionTable(cpVarp, fl, exprp, samples, hitVarp);
             return;
         }
-        const int width = static_cast<int>(items.size()) - 1;
-        AstVar* const stateVarp = createSequenceStateVar(coverpointp, binp, width);
-        // Whether the sample matches each item but the last, the first in the LSB
-        AstNodeExpr* matchp = nullptr;
-        for (int k = 0; k < width; ++k) {
-            AstNodeExpr* const condp = buildTransitionItemCondition(binp, items[k], exprp);
-            matchp = matchp ? new AstConcat{fl, condp, matchp} : condp;
+
+        generateTransitionMatch(coverpointp, binp, exprp, hitVarp, transitionPositions(transSetp));
+        // Matching the least count of the first item misses only the partial matches of a second
+        // repetition, which hold their transitions from a default sequence bin
+        AstCoverTransItem* const firstp = transSetp->itemsp();
+        const std::pair<uint32_t, uint32_t> counts = repeatCounts(firstp);
+        AstVar* const heldp = m_cpBins.at(cpVarp).heldp;
+        if (heldp && counts.first == 1 && counts.second > 1) {
+            std::vector<TransitionPosition> positions{{firstp, false, false}};
+            if (firstp->isUnbounded()) positions.push_back({firstp, true, true});
+            positions.push_back({firstp, false, false});
+            generateTransitionMatch(coverpointp, binp, exprp, heldp, positions);
         }
-        AstNodeExpr* const lastCondp = buildTransitionItemCondition(binp, items.back(), exprp);
-        // A partial match of all but the last item completes
+    }
+
+    // Generate the matching of the positions of a transition sequence, setting hitVarp when the
+    // sample completes it.  Matches may overlap, and each counts (IEEE 1800-2023 19.5.2), so the
+    // state holds every partial match: bit k is set when the samples so far end with a match of
+    // the positions up to k.  No sample precedes the first, so initially none is.  This is the
+    // extended Shift-And algorithm (Navarro and Raffinot, "Flexible Pattern Matching in Strings",
+    // 4.3), whose cost depends on the number of items, not on their repetition counts.
+    void generateTransitionMatch(AstCoverpoint* coverpointp, AstCoverBin* binp, AstNodeExpr* exprp,
+                                 AstVar* hitVarp,
+                                 const std::vector<TransitionPosition>& positions) {
+        FileLine* const fl = binp->fileline();
+        // The last position completes the match, so needs no state
+        const int width = static_cast<int>(positions.size()) - 1;
+        AstVar* const stateVarp = createSequenceStateVar(coverpointp, binp, width);
+        const auto stateRef = [&]() { return new AstVarRef{fl, stateVarp, VAccess::READ}; };
+
+        // Whether the sample matches each position but the last, the first in the LSB
+        AstNodeExpr* matchp = nullptr;
+        for (int lsb = 0; lsb < width;) {
+            AstCoverTransItem* const itemp = positions[lsb].m_itemp;
+            int end = lsb + 1;
+            while (end < width && positions[end].m_itemp == itemp) ++end;
+            AstNodeExpr* condp = buildTransitionItemCondition(binp, itemp, exprp);
+            if (end - lsb > 1 || positions[lsb].m_gap) {
+                V3Number values{fl, end - lsb, 0};
+                V3Number gaps{fl, end - lsb, 0};
+                for (int k = lsb; k < end; ++k) {
+                    (positions[k].m_gap ? gaps : values).setBit(k - lsb, 1);
+                }
+                condp = new AstCond{fl, condp, new AstConst{fl, values}, new AstConst{fl, gaps}};
+            }
+            matchp = matchp ? new AstConcat{fl, condp, matchp} : condp;
+            lsb = end;
+        }
+
+        // The partial matches, including those that skipping optional positions gives.  In each
+        // run of optional positions, those above the lowest set bit of the run and the position
+        // before it are reached: subtracting that position's bit changes the bits up to the lowest
+        // set, which the bit set at the run's end bounds.
+        V3Number optional{fl, width, 0};
+        V3Number before{fl, width, 0};
+        V3Number ends{fl, width, 0};
+        V3Number gaps{fl, width, 0};
+        for (int k = 1; k < width; ++k) {
+            if (positions[k].m_gap) gaps.setBit(k, 1);
+            if (!positions[k].m_optional) continue;
+            optional.setBit(k, 1);
+            if (!positions[k - 1].m_optional) before.setBit(k - 1, 1);
+            if (k + 1 == width || !positions[k + 1].m_optional) ends.setBit(k, 1);
+        }
+        AstVar* reachedVarp = stateVarp;
+        if (!optional.isEqZero()) {
+            reachedVarp = new AstVar{fl, VVarType::BLOCKTEMP, stateVarp->name() + "__Vreached",
+                                     stateVarp->dtypep()};
+            reachedVarp->funcLocal(true);
+            m_sampleFuncp->addDeclsp(reachedVarp);
+            const auto bounded
+                = [&]() { return new AstOr{fl, stateRef(), new AstConst{fl, ends}}; };
+            AstNodeExpr* const changedp
+                = new AstXor{fl, new AstSub{fl, bounded(), new AstConst{fl, before}}, bounded()};
+            addSampleStmt(new AstAssign{
+                fl, new AstVarRef{fl, reachedVarp, VAccess::WRITE},
+                new AstOr{fl, stateRef(),
+                          new AstAnd{fl, new AstConst{fl, optional}, new AstNot{fl, changedp}}}});
+        }
+
+        // A partial match of all but the last position completes
+        AstNodeExpr* const lastCondp
+            = buildTransitionItemCondition(binp, positions.back().m_itemp, exprp);
         addSampleStmt(new AstIf{
             fl,
             new AstLogAnd{
-                fl, new AstSel{fl, new AstVarRef{fl, stateVarp, VAccess::READ}, width - 1, 1},
+                fl, new AstSel{fl, new AstVarRef{fl, reachedVarp, VAccess::READ}, width - 1, 1},
                 lastCondp},
             new AstAssign{fl, new AstVarRef{fl, hitVarp, VAccess::WRITE},
                           new AstConst{fl, AstConst::BitTrue{}}}});
-        // Each partial match extends one an item shorter, and the first item starts one
-        AstNodeExpr* const shiftedp
+        // Each partial match extends one a position shorter, or stays in a gap, and the first
+        // position starts one
+        AstNodeExpr* nextp
             = new AstSel{fl,
-                         new AstConcat{fl, new AstVarRef{fl, stateVarp, VAccess::READ},
+                         new AstConcat{fl, new AstVarRef{fl, reachedVarp, VAccess::READ},
                                        new AstConst{fl, AstConst::BitTrue{}}},
                          0, width};
+        if (!gaps.isEqZero()) {
+            nextp = new AstOr{fl, nextp, new AstAnd{fl, stateRef(), new AstConst{fl, gaps}}};
+        }
         addSampleStmt(new AstAssign{fl, new AstVarRef{fl, stateVarp, VAccess::WRITE},
-                                    new AstAnd{fl, shiftedp, matchp}});
+                                    new AstAnd{fl, nextp, matchp}});
+        // A partial match past the first position holds the transition from the sample before
+        AstVar* const heldp = m_cpBins.at(m_cpVarMap.at(coverpointp->name())).heldp;
+        if (heldp && width > 1) {
+            addSampleFlag(fl, heldp, new AstRedOr{fl, new AstSel{fl, stateRef(), 1, width - 1}});
+        }
     }
 
     // Append a "{ VlCoverpoint* __Vcx_cps[] = {cp0, cp1, ...}; <call> }" statement.  The brace
@@ -2874,19 +3263,19 @@ class FunctionalCoverageVisitor final : public VNVisitor {
         }
     };
 
-    // True if a transition sequence has items, the parser dropping unsupported ones, and each
-    // holds a value of the coverpoint (IEEE 1800-2023 19.5.7), not as a wildcard (see
-    // transitionTable), so the sequence can match.  A value not resolved, which generating the
-    // matching reports, counts as one.  Resolves the values once, keeping the answer in user1.
-    static bool transitionPossible(AstCoverTransSet* setp, AstNodeExpr* exprp) {
+    // True if each item of a transition sequence holds a value of the coverpoint (IEEE 1800-2023
+    // 19.5.7), so the sequence can match.  A value not resolved, which generating the matching
+    // reports, counts as one.  Resolves the values once, keeping the answer in user1.
+    static bool transitionPossible(const AstCoverBin* binp, AstCoverTransSet* setp,
+                                   AstNodeExpr* exprp) {
         if (setp->user1()) return setp->user1() == 1;
-        bool possible = setp->itemsp() != nullptr;
+        bool possible = true;
         for (const AstCoverTransItem* const itemp : setp->itemspList()) {
             bool holds = false;
             for (AstNode* const valuep : itemp->valuespList()) {
                 CrossValueRange range{valuep, resolveWidth(valuep, exprp)};
-                holds
-                    = !resolveValue(valuep, exprp, true, false, range) || !crossRangeEmpty(range);
+                holds = !resolveValue(valuep, exprp, true, binp->isWildcard(), range)
+                        || !crossRangeEmpty(range);
                 if (holds) break;
             }
             if (!holds) {
@@ -2904,7 +3293,7 @@ class FunctionalCoverageVisitor final : public VNVisitor {
         if (bin.binp->transp()) {
             // IEEE 1800-2023 19.6.1: binsof uses the last value of each transition that can match.
             for (AstNode* const setp : bin.binp->transpList()) {
-                if (!transitionPossible(VN_AS(setp, CoverTransSet), exprp)) continue;
+                if (!transitionPossible(bin.binp, VN_AS(setp, CoverTransSet), exprp)) continue;
                 AstCoverTransItem* lastp = VN_AS(setp, CoverTransSet)->itemsp();
                 while (lastp->nextp()) lastp = VN_AS(lastp->nextp(), CoverTransItem);
                 for (AstNode* const valuep : lastp->valuespList()) { values.push_back(valuep); }
@@ -4029,6 +4418,38 @@ class FunctionalCoverageVisitor final : public VNVisitor {
         return generateCross(crossp);
     }
 
+    // Match one range of a bin.  Null after reporting a bound not a two-state constant.
+    AstNodeExpr* buildRangeCondition(AstCoverBin* binp, AstNodeExpr* exprp, AstInsideRange* irp) {
+        AstNodeExpr* const minExprp = irp->lhsp();
+        AstNodeExpr* const maxExprp = irp->rhsp();
+        AstConst* const minConstp = VN_CAST(minExprp, Const);
+        AstConst* const maxConstp = VN_CAST(maxExprp, Const);
+        const bool loUnbounded = VN_IS(minExprp, Unbounded);
+        const bool hiUnbounded = VN_IS(maxExprp, Unbounded);
+        if ((!minConstp && !loUnbounded) || (!maxConstp && !hiUnbounded)) {
+            irp->v3error("Non-constant expression in bin range; "
+                         "range bounds must be constants (IEEE 1800-2023 19.5)");
+            return nullptr;
+        }
+        if ((minConstp && minConstp->num().isFourState())
+            || (maxConstp && maxConstp->num().isFourState())) {
+            irp->v3error("Four-state (x/z) value in bin range bound; "
+                         "range bounds must be two-state constants");
+            return nullptr;
+        }
+        // '$' is the coverpoint domain's least or greatest value
+        if (loUnbounded && hiUnbounded) return new AstConst{irp->fileline(), AstConst::BitTrue{}};
+        if (exprp->dtypep()->skipRefp()->isIntegralOrPacked()) {
+            return buildValueCondition(binp, exprp, irp);
+        }
+        if (loUnbounded || hiUnbounded) {
+            return makeOpenRangeCondition(irp->fileline(), exprp,
+                                          hiUnbounded ? minConstp : maxConstp,
+                                          /*isLowerBound=*/hiUnbounded);
+        }
+        return makeRangeCondition(irp->fileline(), exprp, minExprp, maxExprp);
+    }
+
     AstNodeExpr* buildBinCondition(AstCoverBin* binp, AstNodeExpr* exprp) {
         // Get the range list from the bin
         AstNode* const rangep = binp->rangesp();
@@ -4049,49 +4470,11 @@ class FunctionalCoverageVisitor final : public VNVisitor {
             AstNodeExpr* rangeCondp = nullptr;
             currRangep = V3Const::constifyEdit(currRangep);
 
-            if (AstInsideRange* irp = VN_CAST(currRangep, InsideRange)) {
-                AstNodeExpr* const minExprp = irp->lhsp();
-                AstNodeExpr* const maxExprp = irp->rhsp();
-                AstConst* const minConstp = VN_CAST(minExprp, Const);
-                AstConst* const maxConstp = VN_CAST(maxExprp, Const);
-                const bool loUnbounded = VN_IS(minExprp, Unbounded);
-                const bool hiUnbounded = VN_IS(maxExprp, Unbounded);
-                if (loUnbounded || hiUnbounded) {
-                    // Open-ended range: '$' is the coverpoint domain min/max, so the
-                    // range reduces to a single inequality (e.g. {[10:$]} -> expr >= 10).
-                    AstConst* const boundp = hiUnbounded ? minConstp : maxConstp;
-                    if (loUnbounded && hiUnbounded) {
-                        rangeCondp = new AstConst{irp->fileline(), AstConst::BitTrue{}};
-                    } else if (!boundp) {
-                        irp->v3error("Non-constant expression in bin range; "
-                                     "range bounds must be constants (IEEE 1800-2023 19.5)");
-                        if (fullCondp) VL_DO_DANGLING(pushDeletep(fullCondp), fullCondp);
-                        return nullptr;
-                    } else if (boundp->num().isFourState()) {
-                        irp->v3error("Four-state (x/z) value in bin range bound; "
-                                     "range bounds must be two-state constants");
-                        if (fullCondp) VL_DO_DANGLING(pushDeletep(fullCondp), fullCondp);
-                        return nullptr;
-                    } else if (integral) {
-                        rangeCondp = buildValueCondition(binp, exprp, irp);
-                    } else {
-                        rangeCondp = makeOpenRangeCondition(irp->fileline(), exprp, boundp,
-                                                            /*isLowerBound=*/hiUnbounded);
-                    }
-                } else if (!minConstp || !maxConstp) {
-                    irp->v3error("Non-constant expression in bin range; "
-                                 "range bounds must be constants (IEEE 1800-2023 19.5)");
+            if (AstInsideRange* const irp = VN_CAST(currRangep, InsideRange)) {
+                rangeCondp = buildRangeCondition(binp, exprp, irp);
+                if (!rangeCondp) {
                     if (fullCondp) VL_DO_DANGLING(pushDeletep(fullCondp), fullCondp);
                     return nullptr;
-                } else if (minConstp->num().isFourState() || maxConstp->num().isFourState()) {
-                    irp->v3error("Four-state (x/z) value in bin range bound; "
-                                 "range bounds must be two-state constants");
-                    if (fullCondp) VL_DO_DANGLING(pushDeletep(fullCondp), fullCondp);
-                    return nullptr;
-                } else if (integral) {
-                    rangeCondp = buildValueCondition(binp, exprp, irp);
-                } else {
-                    rangeCondp = makeRangeCondition(irp->fileline(), exprp, minExprp, maxExprp);
                 }
             } else if (AstConst* constp = VN_CAST(currRangep, Const)) {
                 rangeCondp = buildValueCondition(binp, exprp, constp);

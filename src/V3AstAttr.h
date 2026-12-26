@@ -1018,6 +1018,8 @@ static constexpr bool validateArgsDescriptor(const char* descrp) {
     macro(COVERGROUP_SIZED_SAMPLE,            "sizedSample",            false,  CLEAN,  false,      "rrr") \
     macro(COVERGROUP_SIZED_SAMPLE_W,          "sizedSampleW",           false,  CLEAN,  false,      "rrr") \
     macro(COVERGROUP_TRANSITION_ADD,          "transitionAdd",          false,  CLEAN,  false,      "r") \
+    macro(COVERGROUP_TRANSITION_INDEX,        "transitionIndex",        false,  CLEAN,  false,      "r") \
+    macro(COVERGROUP_TRANSITION_PENDING,      "transitionPending",      false,  CLEAN,  false,      "r") \
     macro(COVERGROUP_TRANSITION_SAMPLE,       "transitionSample",       false,  CLEAN,  false,      "rr") \
     macro(COVERGROUP_TRANSITION_SAMPLE_W,     "transitionSampleW",      false,  CLEAN,  false,      "rr") \
     macro(COVERGROUP_TRANSITION_TABLE,        "transitionTable",        false,  CLEAN,  false,      "r") \

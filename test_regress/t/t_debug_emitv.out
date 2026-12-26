@@ -1165,9 +1165,14 @@ module t;
             bins t01 = (3'h0 => 3'h1);
             bins t12 = (3'h1 => 3'h2);
             bins talt = (3'h2 => 3'h3), (3'h4 => 3'h5);
-            bins trep = (3'h0 => 3'h1);
+            bins trep = (3'h0 => 3'h1 [->32'sh2]);
             bins tarr[] = (3'h0 => 3'h1), (3'h1 => 
                                            3'h2);
+            wildcard bins trange = ([32'sh1:32'sh2] [*
+                                    32'sh1:32'sh2] => 
+                                    3'b1z1 [=32'sh1]) iff (
+                                                           cg_sig2[0]);
+            bins tdefault = default sequence;
         };
     endfunction
     static int __Vint;
@@ -1307,7 +1312,8 @@ module t;
     bit [3:0]  value;
     function new();
       cp: coverpoint value {
-            bins lists[] = (32'sh132'sh2 => 32'sh332'sh4);
+            bins lists[] = (32'sh1, 32'sh2 => 32'sh3, 
+                            32'sh4);
             ignore_bins ignored_array[] = (32'sh7 => 
                                            32'sh8);
             illegal_bins illegal_array[] = (32'shb => 

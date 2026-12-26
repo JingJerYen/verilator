@@ -1,0 +1,40 @@
+%Warning-COVERIGN: t/t_covergroup_trans_unsup.v:11:30: Unsupported: transition repetition of zero samples; bin 'zero' ignored
+                                                     : ... note: In instance 't'
+   11 |       bins zero = (1 => 2 [* 0]);
+      |                              ^
+                   ... For warning description see https://verilator.org/warn/COVERIGN?v=latest
+                   ... Use "/* verilator lint_off COVERIGN */" and lint_on around source to disable this message.
+%Warning-COVERIGN: t/t_covergroup_trans_unsup.v:12:36: Unsupported: transition repetition of zero samples; bin 'zero_least' ignored
+                                                     : ... note: In instance 't'
+   12 |       bins zero_least = (1 => 2 [= 0 : 1] => 3);
+      |                                    ^
+%Warning-COVERIGN: t/t_covergroup_trans_unsup.v:13:25: Unsupported: transition repetition of more than --max-num-width of 65536 samples; bin 'deep' ignored
+                                                     : ... note: In instance 't'
+   13 |       bins deep = (1 [* 70000]);
+      |                         ^~~~~
+%Warning-COVERIGN: t/t_covergroup_trans_unsup.v:16:12: Unsupported: array 'bins' of more than 20 transitions; bin 'many' ignored
+                                                     : ... note: In instance 't'
+                                                     : ... Suggest a larger --coverage-max-bins
+   16 |       bins many[] = ([1 : 5] => [1 : 5]);
+      |            ^~~~
+%Warning-COVERIGN: t/t_covergroup_trans_unsup.v:17:12: Unsupported: array 'bins' of more than 20 transitions; bin 'values' ignored
+                                                     : ... note: In instance 't'
+                                                     : ... Suggest a larger --coverage-max-bins
+   17 |       bins values[] = ([0 : 32'hffff_ffff] => 1);
+      |            ^~~~~~
+%Warning-COVERIGN: t/t_covergroup_trans_unsup.v:18:12: Unsupported: array 'bins' of more than 20 transitions; bin 'sets' ignored
+                                                     : ... note: In instance 't'
+                                                     : ... Suggest a larger --coverage-max-bins
+   18 |       bins sets[] = ([1 : 4] => [1 : 4]), ([1 : 5] => 6);
+      |            ^~~~
+%Warning-COVERIGN: t/t_covergroup_trans_unsup.v:19:12: Unsupported: array 'bins' of more than 20 transitions; bin 'counts' ignored
+                                                     : ... note: In instance 't'
+                                                     : ... Suggest a larger --coverage-max-bins
+   19 |       bins counts[] = (1 [* 2 : 30]);
+      |            ^~~~~~
+%Warning-COVERIGN: t/t_covergroup_trans_unsup.v:20:19: Unsupported: array 'bins' of more than 20 transitions; bin 'ignored' ignored
+                                                     : ... note: In instance 't'
+                                                     : ... Suggest a larger --coverage-max-bins
+   20 |       ignore_bins ignored[] = ([1 : 5] => [1 : 5]);
+      |                   ^~~~~~~
+%Error: Exiting due to

@@ -154,6 +154,18 @@ public:
         VL_DO_DANGLING(sizep->deleteTree(), sizep);
         return true;
     }
+    static AstCoverBin* coverBinDefaultSequence(FileLine* fl, const string& name,
+                                                VCoverBinsType type, AstNodeExpr* sizep,
+                                                AstNodeExpr* iffp) {
+        if (sizep) {
+            sizep->v3error("Default sequence bin " << AstNode::prettyNameQ(
+                               name) << " cannot be an array of bins (IEEE 1800-2023 19.5.2)");
+            VL_DO_DANGLING(sizep->deleteTree(), sizep);
+        }
+        AstCoverBin* const binp = new AstCoverBin{fl, name, type, false, iffp};
+        binp->isSequence(true);
+        return binp;
+    }
     // Report a default bin declared 'ignore_bins', or a default sequence one, which is not allowed
     static void coverBinIgnoredDefault(FileLine* fl, const string& name) {
         fl->v3error("Default bin " << AstNode::prettyNameQ(name)

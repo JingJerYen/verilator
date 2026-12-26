@@ -3992,8 +3992,7 @@ covergroup_value_range<nodeExprp>:  // ==IEEE-2012: covergroup_value_range
         ;
 
 covergroup_value_rangeNonExpr<nodeExprp>:  // IEEE: covergroup_value_range excluding a single expression
-                '[' cgexpr ':' cgexpr ']'
-                        { $$ = nullptr; BBCOVERIGN($1, "Unsupported: covergroup value range '[...]'"); DEL($2, $4); }
+                '[' cgexpr ':' cgexpr ']'               { $$ = new AstInsideRange{$1, $2, $4}; }
         //                      // IEEE-2023: added all four:
         //                      // Skipped as '$' is part of our expr
         //                      // IEEE-2023: '[' '$' ':' cgexpr ']'
@@ -7334,25 +7333,22 @@ bins_or_options<nodep>:  // ==IEEE: bins_or_options
         //
         |       yBINS idAny/*bin_identifier*/ bins_orBraE '=' trans_list iffE
                         { const bool isArray = GRAMMARP->coverBinArrayUnsized($3);
-                          $$ = new AstCoverBin{$<fl>2, *$2, static_cast<AstCoverTransSet*>($5), VCoverBinsType{VCoverBinsType::BINS_TRANSITION}, isArray};
-                          if ($6) BBCOVERIGN($6->fileline(), "Unsupported: 'iff' in transition cover bin (guard ignored)");
-                          DEL($6); }
+                          $$ = new AstCoverBin{$<fl>2, *$2, VN_AS($5, CoverTransSet), VCoverBinsType{VCoverBinsType::BINS_TRANSITION}, isArray, false, $6}; }
         |       yIGNORE_BINS idAny/*bin_identifier*/ bins_orBraE '=' trans_list iffE
                         { const bool isArray = GRAMMARP->coverBinArrayUnsized($3);
-                          $$ = new AstCoverBin{$<fl>2, *$2, static_cast<AstCoverTransSet*>($5), VCoverBinsType{VCoverBinsType::BINS_IGNORE}, isArray};
-                          if ($6) BBCOVERIGN($6->fileline(), "Unsupported: 'iff' in transition cover bin (guard ignored)");
-                          DEL($6); }
+                          $$ = new AstCoverBin{$<fl>2, *$2, VN_AS($5, CoverTransSet), VCoverBinsType{VCoverBinsType::BINS_IGNORE}, isArray, false, $6}; }
         |       yILLEGAL_BINS idAny/*bin_identifier*/ bins_orBraE '=' trans_list iffE
                         { const bool isArray = GRAMMARP->coverBinArrayUnsized($3);
-                          $$ = new AstCoverBin{$<fl>2, *$2, static_cast<AstCoverTransSet*>($5), VCoverBinsType{VCoverBinsType::BINS_ILLEGAL}, isArray};
-                          if ($6) BBCOVERIGN($6->fileline(), "Unsupported: 'iff' in transition cover bin (guard ignored)");
-                          DEL($6); }
+                          $$ = new AstCoverBin{$<fl>2, *$2, VN_AS($5, CoverTransSet), VCoverBinsType{VCoverBinsType::BINS_ILLEGAL}, isArray, false, $6}; }
         |       yWILDCARD yBINS idAny/*bin_identifier*/ bins_orBraE '=' trans_list iffE
-                        { $$ = nullptr; GRAMMARP->coverBinArrayUnsized($4); BBCOVERIGN($<fl>1, "Unsupported: 'wildcard' transition list in cover bin"); DEL($6, $7);}
+                        { const bool isArray = GRAMMARP->coverBinArrayUnsized($4);
+                          $$ = new AstCoverBin{$<fl>3, *$3, VN_AS($6, CoverTransSet), VCoverBinsType{VCoverBinsType::BINS_TRANSITION}, isArray, true, $7}; }
         |       yWILDCARD yIGNORE_BINS idAny/*bin_identifier*/ bins_orBraE '=' trans_list iffE
-                        { $$ = nullptr; GRAMMARP->coverBinArrayUnsized($4); BBCOVERIGN($<fl>1, "Unsupported: 'wildcard' transition list in cover bin"); DEL($6, $7);}
+                        { const bool isArray = GRAMMARP->coverBinArrayUnsized($4);
+                          $$ = new AstCoverBin{$<fl>3, *$3, VN_AS($6, CoverTransSet), VCoverBinsType{VCoverBinsType::BINS_IGNORE}, isArray, true, $7}; }
         |       yWILDCARD yILLEGAL_BINS idAny/*bin_identifier*/ bins_orBraE '=' trans_list iffE
-                        { $$ = nullptr; GRAMMARP->coverBinArrayUnsized($4); BBCOVERIGN($<fl>1, "Unsupported: 'wildcard' transition list in cover bin"); DEL($6, $7);}
+                        { const bool isArray = GRAMMARP->coverBinArrayUnsized($4);
+                          $$ = new AstCoverBin{$<fl>3, *$3, VN_AS($6, CoverTransSet), VCoverBinsType{VCoverBinsType::BINS_ILLEGAL}, isArray, true, $7}; }
         //
         |       yBINS idAny/*bin_identifier*/ bins_orBraE '=' yDEFAULT iffE
                         { const bool isArray = GRAMMARP->coverBinArrayUnsized($3);
@@ -7363,11 +7359,11 @@ bins_or_options<nodep>:  // ==IEEE: bins_or_options
                         { const bool isArray = GRAMMARP->coverBinArrayUnsized($3);
                           $$ = new AstCoverBin{$<fl>2, *$2, VCoverBinsType::BINS_ILLEGAL, isArray, $6}; }
         |       yBINS idAny/*bin_identifier*/ bins_orBraE '=' yDEFAULT ySEQUENCE iffE
-                        { $$ = nullptr; GRAMMARP->coverBinArrayUnsized($3); BBCOVERIGN($<fl>6, "Unsupported: 'sequence' in default cover bin"); DEL($7); }
+                        { $$ = GRAMMARP->coverBinDefaultSequence($<fl>2, *$2, VCoverBinsType::BINS_DEFAULT, $3, $7); }
         |       yIGNORE_BINS idAny/*bin_identifier*/ bins_orBraE '=' yDEFAULT ySEQUENCE iffE
                         { $$ = nullptr; GRAMMARP->coverBinIgnoredDefault($<fl>2, *$2); DEL($3, $7); }
         |       yILLEGAL_BINS idAny/*bin_identifier*/ bins_orBraE '=' yDEFAULT ySEQUENCE iffE
-                        { $$ = nullptr; GRAMMARP->coverBinArrayUnsized($3); BBCOVERIGN($<fl>6, "Unsupported: 'sequence' in default cover bin"); DEL($7); }
+                        { $$ = GRAMMARP->coverBinDefaultSequence($<fl>2, *$2, VCoverBinsType::BINS_ILLEGAL, $3, $7); }
         ;
 
 bins_orBraE<nodeExprp>:  // IEEE: part of bins_or_options: AstUnbounded for '[]', else the size
@@ -7464,25 +7460,17 @@ trans_range_listNonExpr<nodep>:  // IEEE: trans_range_list excluding a single ex
         // A range, list, or repetition distinguishes this from a parenthesized set expression.
                 covergroup_range_listNonExpr            { $$ = new AstCoverTransItem{$<fl>1, $1, VTransRepType::NONE}; }
         |       trans_item yP_BRASTAR cgexpr ']'
-                        { $$ = nullptr; BBCOVERIGN($<fl>2, "Unsupported: '[*]' in cover transition"); DEL($1, $3); }
+                        { $$ = new AstCoverTransItem{$<fl>1, $1, VTransRepType::CONSEC, $3}; }
         |       trans_item yP_BRASTAR cgexpr ':' cgexpr ']'
-                        { $$ = nullptr; BBCOVERIGN($<fl>2, "Unsupported: '[*]' in cover transition"); DEL($1, $3, $5); }
+                        { $$ = new AstCoverTransItem{$<fl>1, $1, VTransRepType::CONSEC, $3, $5}; }
         |       trans_item yP_BRAMINUSGT cgexpr ']'
-                        {
-                            BBCOVERIGN($<fl>2, "Unsupported: '[->' in cover transition");
-                            DEL($3);
-                            $$ = new AstCoverTransItem{$<fl>1, $1, VTransRepType::GOTO};
-                        }
+                        { $$ = new AstCoverTransItem{$<fl>1, $1, VTransRepType::GOTO, $3}; }
         |       trans_item yP_BRAMINUSGT cgexpr ':' cgexpr ']'
-                        { $$ = nullptr; BBCOVERIGN($<fl>2, "Unsupported: '[->' in cover transition"); DEL($1, $3, $5); }
+                        { $$ = new AstCoverTransItem{$<fl>1, $1, VTransRepType::GOTO, $3, $5}; }
         |       trans_item yP_BRAEQ cgexpr ']'
-                        {
-                            BBCOVERIGN($<fl>2, "Unsupported: '[=]' in cover transition");
-                            DEL($3);
-                            $$ = new AstCoverTransItem{$<fl>1, $1, VTransRepType::NONCONS};
-                        }
+                        { $$ = new AstCoverTransItem{$<fl>1, $1, VTransRepType::NONCONS, $3}; }
         |       trans_item yP_BRAEQ cgexpr ':' cgexpr ']'
-                        { $$ = nullptr; BBCOVERIGN($<fl>2, "Unsupported: '[=]' in cover transition"); DEL($1, $3, $5); }
+                        { $$ = new AstCoverTransItem{$<fl>1, $1, VTransRepType::NONCONS, $3, $5}; }
         ;
 
 trans_item<nodep>:  // ==IEEE: range_list (returns range list node)

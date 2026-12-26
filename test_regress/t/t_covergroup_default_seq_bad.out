@@ -1,0 +1,8 @@
+%Error: t/t_covergroup_default_seq_bad.v:10:17: Default sequence bin 'array' cannot be an array of bins (IEEE 1800-2023 19.5.2)
+   10 |       bins array[] = default sequence;
+      |                 ^
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_covergroup_default_seq_bad.v:11:26: Default sequence bin 'sized' cannot be an array of bins (IEEE 1800-2023 19.5.2)
+   11 |       illegal_bins sized[2] = default sequence;
+      |                          ^
+%Error: Exiting due to
