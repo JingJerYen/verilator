@@ -6035,7 +6035,7 @@ class WidthVisitor final : public VNVisitor {
             }
             if (!nodep->firstAbovep()) newp->dtypeSetVoid();
         } else if (nodep->name() == "find" || nodep->name() == "find_first"
-                   || nodep->name() == "find_last" || nodep->name() == "find_index") {
+                   || nodep->name() == "find_last") {
             AstWith* const withp
                 = methodWithClause(nodep, true, false, nodep->findBitDType(),
                                    nodep->findUInt32DType(), adtypep->subDTypep());
