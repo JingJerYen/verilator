@@ -14,7 +14,7 @@ test.scenarios('vlt')
 test.compile(verilator_flags2=['--binary', '--coverage'])
 
 # Each bin's sequence completes at one sample, and is illegal only if enabled there
-test.execute(all_run_flags=['+enable=3'])
+test.execute(all_run_flags=['+enable=3', '+verilator+coverage+file+' + test.coverage_filename])
 for enable, name in ((1, 'bad_array'), (4, 'bad_repeat'), (5, 'bad_default')):
     logfile = test.obj_dir + "/" + name + ".log"
     test.execute(all_run_flags=['+enable=' + str(enable)],
