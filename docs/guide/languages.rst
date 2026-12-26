@@ -214,16 +214,16 @@ with Verilator's internal symbols, any double underscore is replaced with
 Bind
 ----
 
-Verilator supports bind to a target module name, to an instance path, and to
-a list of instance paths of a target module.
+Verilator supports bind to a target module name, to an instance path, and
+to a list of instance paths of a target module.
 
 The instance path may go through named generate blocks, but not through
 generate loops, arrayed instances, recursive modules, nor, with
-:vlopt:`--hierarchical`, hierarchical blocks. An instance of an interface may
-be bound to only if it is the only instance of that interface.
+:vlopt:`--hierarchical`, hierarchical blocks. An instance of an interface
+may be bound to only if it is the only instance of that interface.
 
-If the instance is under a conditional generate that is not taken, the bind is
-silently ignored.
+If the instance is under a conditional generate that is not taken, the bind
+is silently ignored.
 
 
 Class
