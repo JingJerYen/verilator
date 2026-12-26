@@ -385,9 +385,10 @@ Summary:
 
    Rarely needed. Specifies the maximum number of bins one covergroup bins
    declaration of an integral coverpoint may create: an array of bins such
-   as ``bins b[] = {[0:$]}``, automatic bins ``bins auto[N]``, or the
-   automatic bins of a coverpoint from ``option.auto_bin_max``. Defaults to
-   1024, and may be at most 4294967295 (``2**32 - 1``).
+   as ``bins b[] = {[0:$]}`` or ``bins t[] = ([0:9] => [0:9])``, automatic
+   bins ``bins auto[N]``, or the automatic bins of a coverpoint from
+   ``option.auto_bin_max``. Defaults to 1024, and may be at most 4294967295
+   (``2**32 - 1``).
 
    A larger array of bins is ignored with a :option:`COVERIGN` warning, a
    larger ``bins auto[N]`` is an error, and a larger
