@@ -120,6 +120,7 @@ private:
     std::vector<SynchDrive> m_drives;  // Clockvars written by the synchronous drive
     bool m_hasCycleDelay = false;  // True if node has cycle delay beneath
     std::vector<AstVarXRef*> m_xrefsp;  // list of xrefs that need name fixup
+    std::set<const AstVar*> m_attemptVarps;  // Each attempt's copies of property-local variables
     std::vector<AstSequence*> m_seqsToCleanup;  // Sequences to clean up after traversal
 
     // METHODS
@@ -1176,7 +1177,8 @@ private:
         AstLoop* const loopp = new AstLoop{flp};
         AstSampled* const condp
             = new AstSampled{flp, nodep->exprp()->unlinkFrBack(), nullptr, true};
-        loopp->addStmtsp(new AstLoopTest{flp, loopp, new AstLogNot{flp, condp}});
+        AstSampled* const loopCondp = condp->cloneTree(false);
+        loopp->addStmtsp(new AstLoopTest{flp, loopp, new AstLogNot{flp, loopCondp}});
         loopp->addStmtsp(new AstEventControl{flp, sentreep, nullptr});
 
         // Add assertion to the active set
@@ -1189,6 +1191,27 @@ private:
 
         // Main assertion block
         AstBegin* const bodyp = new AstBegin{flp, m_blockNames.get(""), nullptr, true};
+        // Each attempt has its own property-local variables (IEEE 1800-2023 16.10), but
+        // V3AssertElab made them static, so copy them before another attempt assigns them
+        std::map<const AstVar*, AstVar*> localps;
+        loopCondp->foreach([&](AstVarRef* refp) {
+            AstVar* const varp = refp->varp();
+            if (varp->varType() != VVarType::MODULETEMP
+                || !VString::startsWith(varp->name(), "__Vpropvar")) {
+                return;
+            }
+            AstVar*& localpr = localps[varp];
+            if (!localpr) {
+                localpr = new AstVar{flp, VVarType::BLOCKTEMP, varp->name() + "__Vattempt",
+                                     varp->dtypep()};
+                localpr->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
+                bodyp->addDeclsp(localpr);
+                m_attemptVarps.insert(localpr);
+                bodyp->addStmtsp(new AstAssign{flp, new AstVarRef{flp, localpr, VAccess::WRITE},
+                                               new AstVarRef{flp, varp, VAccess::READ}});
+            }
+            refp->varp(localpr);
+        });
         bodyp->addStmtsp(incrementp);
         bodyp->addStmtsp(loopp);
         bodyp->addStmtsp(clausep);
@@ -1204,8 +1227,7 @@ private:
                             getProcessAssocArraySize(new AstVarRef{flp, activep, VAccess::READ})};
         AstLoop* const finalLoopp = new AstLoop{flp};
         AstIf* const finalBodypCondp
-            = new AstIf{flp, condp->cloneTreePure(false), new AstPExprClause{flp},
-                        new AstPExprClause{flp, false}};
+            = new AstIf{flp, condp, new AstPExprClause{flp}, new AstPExprClause{flp, false}};
         finalLoopp->addStmtsp(
             new AstLoopTest{flp, finalLoopp,
                             new AstNeq{flp, new AstVarRef{flp, activeCountp, VAccess::READ},
@@ -1459,6 +1481,26 @@ private:
         VL_DO_DANGLING(pushDeletep(nodep), nodep);
     }
 
+    // Make the copies in 'bodyp' of a property-local variable, see visit(AstEventually), directly
+    // from the value 'assignp' gives it, which is then sampled as the rest of the assertion is
+    void assignAttemptCopies(AstNodeExpr* bodyp, const AstAssign* assignp) {
+        const AstVarRef* const lhsp = VN_CAST(assignp->lhsp(), VarRef);
+        if (!lhsp) return;
+        std::vector<AstVarRef*> refps;
+        bodyp->foreach([&](AstAssign* copyp) {
+            AstVarRef* const refp = VN_CAST(copyp->rhsp(), VarRef);
+            const AstVarRef* const destp = VN_CAST(copyp->lhsp(), VarRef);
+            if (refp && destp && refp->varp() == lhsp->varp()
+                && m_attemptVarps.count(destp->varp())) {
+                refps.push_back(refp);
+            }
+        });
+        for (AstVarRef* const refp : refps) {
+            AstNodeExpr* const valuep = assignp->rhsp()->cloneTreePure(false);
+            refp->replaceWith(new AstSampled{valuep->fileline(), valuep, valuep->dtypep(), true});
+            VL_DO_DANGLING(pushDeletep(refp), refp);
+        }
+    }
     void visit(AstImplication* nodep) override {
         if (nodep->sentreep()) return;  // Already processed
 
@@ -1528,6 +1570,7 @@ private:
                 for (AstNode* const stmtp : exprStmtp->stmtspList()) {
                     if (AstAssign* const assignp = VN_CAST(stmtp, Assign)) {
                         assignp->unlinkFrBack();
+                        assignAttemptCopies(rhsp, assignp);
                         matchAssignsp = AstNode::addNextNull(matchAssignsp, assignp);
                     }
                 }
