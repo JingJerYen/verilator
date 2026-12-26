@@ -1580,6 +1580,30 @@ private:
         return match;
     }
 
+    // Specialize the interface a virtual interface type refers to, if not already
+    void specializeVirtIface(AstIfaceRefDType* irefp) {
+        AstIface* const ifacep = irefp->ifacep();
+        if (!ifacep || !ifacep->parameterizedTemplate()) return;
+        V3Const::constifyParamsEdit(irefp);
+        ifaceRefDeparam(irefp, ifacep);
+    }
+    // Check if exprp's virtual interface type, which is specialized here, is origp's type once
+    // that is specialized likewise. Until then both may refer to the interface's template
+    bool virtIfaceMatchesDefault(AstIfaceRefDType* exprp, const AstIfaceRefDType* origp) {
+        specializeVirtIface(exprp);
+        if (exprp->ifacep() && origp->ifacep()
+            && exprp->ifacep()->origName() != origp->ifacep()->origName()) {
+            return false;
+        }
+        // const_cast safe: cloneTree doesn't modify the source
+        AstIfaceRefDType* const origClonep
+            = const_cast<AstIfaceRefDType*>(origp)->cloneTree(false);
+        specializeVirtIface(origClonep);
+        const bool match = exprp->similarDType(origClonep);
+        VL_DO_DANGLING(origClonep->deleteTree(), origClonep);
+        return match;
+    }
+
     static bool paramConstsEqualAtMaxWidth(AstConst* exprp, AstConst* origp) {
         // Return true if two integer constants are equal after sign-extending
         // both to max(width).  A typed parameter default (e.g. byte) is
@@ -1936,7 +1960,12 @@ private:
                                   << " violates parameter's forwarding type '"
                                   << modvarp->fwdType().ascii() << "'");
                 }
-                if (exprp->similarDType(origp) || classTypeMatchesDefaultClone(exprp, origp)) {
+                AstIfaceRefDType* const exprIrefp = VN_CAST(exprp, IfaceRefDType);
+                const AstIfaceRefDType* const origIrefp = VN_CAST(origp, IfaceRefDType);
+                if (exprIrefp) specializeVirtIface(exprIrefp);
+                if ((exprIrefp && origIrefp) ? virtIfaceMatchesDefault(exprIrefp, origIrefp)
+                                             : (exprp->similarDType(origp)
+                                                || classTypeMatchesDefaultClone(exprp, origp))) {
                     // Setting parameter to its default value.  Just ignore it.
                     // This prevents making additional modules, and makes coverage more
                     // obvious as it won't show up under a unique module page name.
@@ -2136,6 +2165,68 @@ private:
         UASSERT(paramspMap.empty(), "Not every generic interface implicit param is used");
     }
 
+    // The value of parameter 'varp' of a class being specialized with 'paramsp', in the type of
+    // the parameter, or nullptr if it has none
+    static AstNodeExpr* newParamValue(const AstVar* varp, AstPin* paramsp) {
+        AstNodeExpr* valuep = nullptr;
+        for (AstPin* const pinp : VNList<AstPin>{paramsp}) {
+            if (pinp->modVarp() == varp) valuep = VN_CAST(pinp->exprp(), NodeExpr);
+        }
+        if (!valuep) valuep = VN_CAST(varp->valuep(), NodeExpr);
+        if (!valuep) return nullptr;
+        valuep = valuep->cloneTree(false);
+        // As when assigned to the parameter, e.g. truncated
+        const AstBasicDType* const basicp = varp->basicp();
+        if (varp->untypedParam() || !basicp || !basicp->isIntegralOrPacked()) return valuep;
+        if (AstNodeDType* const childp = varp->childDTypep()) {
+            return new AstCast{valuep->fileline(), valuep, VFlagChildDType{},
+                               childp->cloneTree(false)};
+        }
+        return new AstCast{valuep->fileline(), valuep, varp->dtypep()};
+    }
+    // Give references to the parameters of a class, in 'pinp' made from the default of one of its
+    // type parameters, the values from 'paramsp' the class is being specialized with, or if not
+    // overridden the defaults. The references would otherwise be to the unspecialized class.
+    void substituteDefaultParams(AstPin* pinp, AstPin* paramsp, const AstClass* classp,
+                                 const std::vector<AstPin*>& pinsByIndex) {
+        std::set<const AstVar*> varps;
+        for (const AstNode* const stmtp : classp->memberspList()) {
+            const AstVar* const varp = VN_CAST(stmtp, Var);
+            if (varp && varp->isGParam()) varps.insert(varp);
+        }
+        // A default may itself refer to other parameters, though never circularly
+        for (size_t depth = 0; depth <= varps.size() + m_paramIndex.size(); ++depth) {
+            std::vector<AstNode*> refps;
+            pinp->exprp()->foreach([&](AstNode* refp) {
+                if (const AstVarRef* const varrefp = VN_CAST(refp, VarRef)) {
+                    if (varps.count(varrefp->varp())) refps.push_back(refp);
+                } else if (const AstRefDType* const refDtp = VN_CAST(refp, RefDType)) {
+                    AstParamTypeDType* const typep = VN_CAST(refDtp->refDTypep(), ParamTypeDType);
+                    const auto it = typep ? m_paramIndex.find(typep) : m_paramIndex.end();
+                    if (it != m_paramIndex.end()
+                        && static_cast<size_t>(it->second) < pinsByIndex.size()
+                        && pinsByIndex[it->second]) {
+                        refps.push_back(refp);
+                    }
+                }
+            });
+            if (refps.empty()) return;
+            for (AstNode* const refp : refps) {
+                AstNode* newp;
+                if (const AstVarRef* const varrefp = VN_CAST(refp, VarRef)) {
+                    newp = newParamValue(varrefp->varp(), paramsp);
+                    if (!newp) continue;
+                } else {
+                    AstParamTypeDType* const typep
+                        = VN_AS(VN_AS(refp, RefDType)->refDTypep(), ParamTypeDType);
+                    newp
+                        = pinsByIndex[m_paramIndex.find(typep)->second]->exprp()->cloneTree(false);
+                }
+                refp->replaceWith(newp);
+                m_deleter.pushDeletep(refp);
+            }
+        }
+    }
     void resolveDefaultParams(AstNode* nodep) {
         AstClassOrPackageRef* classOrPackageRefp = VN_CAST(nodep, ClassOrPackageRef);
         AstClassRefDType* classRefDTypep = VN_CAST(nodep, ClassRefDType);
@@ -2195,6 +2286,37 @@ private:
             }
         }
 
+        // A default that depends on other parameters needs an explicit value too, so that the
+        // same class results as when the reference gives that value
+        for (AstNode* const stmtp : classp->memberspList()) {
+            AstVar* const varp = VN_CAST(stmtp, Var);
+            if (!varp || !varp->isGParam() || !varp->valuep()) continue;
+            const bool given = [&]() {
+                for (const AstPin* pinp = paramsp; pinp; pinp = VN_AS(pinp->nextp(), Pin)) {
+                    if (pinp->modVarp() == varp) return true;
+                }
+                return false;
+            }();
+            if (given || !paramsp) continue;
+            const bool dependent = varp->valuep()->exists([&](const AstVarRef* refp) {
+                for (const AstPin* pinp = paramsp; pinp; pinp = VN_AS(pinp->nextp(), Pin)) {
+                    if (pinp->modVarp() == refp->varp()) return true;
+                }
+                return false;
+            });
+            if (!dependent) continue;
+            // A pattern needs the type of the parameter, so leave it to the specialized class
+            if (varp->valuep()->exists([](const AstPattern*) { return true; })) continue;
+            AstNodeExpr* const valuep = VN_CAST(varp->valuep(), NodeExpr);
+            if (!valuep) continue;
+            AstPin* const newPinp
+                = new AstPin{varp->fileline(), 0, varp->name(), valuep->cloneTree(false)};
+            newPinp->param(true);
+            newPinp->modVarp(varp);
+            substituteDefaultParams(newPinp, paramsp, classp, {});
+            paramsp->addNext(newPinp);
+        }
+
         // Count existing pins and capture them by index for easy lookup
         // Type parameters when named can be given in any order, but later we depend
         // on the order when handling defaults. So here we reorder them
@@ -2210,6 +2332,15 @@ private:
                 pinsByIndex.push_back(pinp);
             }
         }
+
+        // True if a default type refers to a type parameter that has yet to get its pin
+        const auto isBlocked = [&](const AstNodeDType* dtypep) {
+            return dtypep->exists([&](const AstRefDType* refDtp) {
+                AstParamTypeDType* const typep = VN_CAST(refDtp->refDTypep(), ParamTypeDType);
+                const auto it = typep ? m_paramIndex.find(typep) : m_paramIndex.end();
+                return it != m_paramIndex.end() && !pinsByIndex[it->second];
+            });
+        };
 
         // For each missing parameter, get its pin from dependency or direct default.
         // A dependent default can reference a parameter declared later (not IEEE, but
@@ -2229,11 +2360,13 @@ private:
                 }
 
                 // Case 2: Direct default type (e.g., int), create a new pin with that dtype
-                if (!newPinp && defaultTypeNodes[paramIdx]) {
+                if (!newPinp && defaultTypeNodes[paramIdx]
+                    && !isBlocked(defaultTypeNodes[paramIdx])) {
                     AstNodeDType* const dtypep = defaultTypeNodes[paramIdx];
                     newPinp = new AstPin{dtypep->fileline(), static_cast<int>(paramIdx) + 1,
                                          "__paramNumber" + cvtToStr(paramIdx + 1),
                                          dtypep->cloneTree(false)};
+                    substituteDefaultParams(newPinp, paramsp, classp, pinsByIndex);
                 }
 
                 if (newPinp) {
