@@ -233,6 +233,7 @@ class LinkCellsVisitor final : public VNVisitor {
     // Below state needs to be preserved between each module call.
     AstNodeModule* m_modp = nullptr;  // Current module
     AstPackage* m_pkgp = nullptr;  // Package being visited, which is or contains m_modp
+    bool m_inDollarUnit = false;  // Iterating the statements of $unit
     AstVar* m_varp = nullptr;  // Current variable
     bool m_fromBind = false;  // Visiting cells inserted by a bind directive
     VSymGraph m_mods;  // Symbol table of all module names
@@ -323,6 +324,8 @@ class LinkCellsVisitor final : public VNVisitor {
         if (!m_autoLoaded.emplace(name).second) return;
         // The parser appends, so only modules after the current last one are new
         AstNodeModule* const lastModp = VN_AS(v3Global.rootp()->modulesp()->lastp(), NodeModule);
+        AstPackage* const unitp = v3Global.rootp()->dollarUnitPkgp();
+        const AstNode* const lastUnitp = unitp->stmtsp() ? unitp->stmtsp()->lastp() : nullptr;
         // If file not found, make AstNotFoundModule, rather than error out.
         // We'll throw the error when we know the module will really be needed.
         V3Parse parser{v3Global.rootp(), m_filterp};
@@ -332,6 +335,21 @@ class LinkCellsVisitor final : public VNVisitor {
         V3Error::abortIfErrors();
         // We've read new modules, grab new pointers to their names
         readModNames(VN_AS(lastModp->nextp(), NodeModule));
+        // The file may also have added imports, etc to $unit. If $unit is still being
+        // iterated the iteration will reach them, otherwise need to visit them here.
+        if (m_inDollarUnit) return;
+        std::vector<AstNode*> newps;
+        for (AstNode* stmtp = lastUnitp ? lastUnitp->nextp() : unitp->stmtsp(); stmtp;
+             stmtp = stmtp->nextp()) {
+            newps.push_back(stmtp);
+        }
+        VL_RESTORER(m_modp);
+        VL_RESTORER(m_pkgp);
+        VL_RESTORER(m_modDepth);
+        m_modp = unitp;
+        m_pkgp = unitp;
+        m_modDepth = 1;
+        for (AstNode* const stmtp : newps) iterate(stmtp);
     }
 
     AstNodeModule* resolveModule(AstNode* nodep, const string& modName, const string& libname) {
@@ -484,6 +502,7 @@ class LinkCellsVisitor final : public VNVisitor {
     }
     void visit(AstNodeModule* nodep) override {
         // Module: Pick up modnames, so we can resolve cells later
+        VL_RESTORER(m_inDollarUnit);
         VL_RESTORER(m_modDepth);
         VL_RESTORER(m_modp);
         VL_RESTORER(m_pkgp);
@@ -492,6 +511,7 @@ class LinkCellsVisitor final : public VNVisitor {
             if (m_modp) newEdge(vertex(m_modp), vertex(nodep), 1, false);
             m_modp = nodep;
             if (AstPackage* const pkgp = VN_CAST(nodep, Package)) m_pkgp = pkgp;
+            if (nodep->isDollarUnit()) m_inDollarUnit = true;
             // Need vertex to levelize even if no edges
             vertex(m_modp);
             ++m_modDepth;
