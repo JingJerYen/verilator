@@ -1,0 +1,29 @@
+%Error: t/t_bind_inst_bad.v:32:10: Can't find bind target instance: 'm1.u_nonexist'
+   32 |   bind m1.u_nonexist Checker u_chk ();   
+      |          ^
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_bind_inst_bad.v:33:14: Can't find bind target instance: 'm1.u_x.u_nonexist'
+   33 |   bind m1.u_x.u_nonexist Checker u_chk ();   
+      |              ^
+%Error: t/t_bind_inst_bad.v:34:10: Can't find bind target instance: 'm1.gen'
+   34 |   bind m1.gen Checker u_chk ();   
+      |          ^
+%Error: t/t_bind_inst_bad.v:35:16: Can't find bind target instance: 'nonexist.u_x'
+   35 |   bind nonexist.u_x Checker u_chk ();   
+      |                ^
+%Error: t/t_bind_inst_bad.v:36:11: Can't find bind target instance: 'Mid.u_x'
+   36 |   bind Mid.u_x Checker u_chk ();   
+      |           ^
+%Error: t/t_bind_inst_bad.v:37:10: Can't find bind target instance: 'm1.u_arr'
+   37 |   bind m1.u_arr Checker u_chk ();   
+      |          ^
+%Error: t/t_bind_inst_bad.v:38:10: Can't find bind target instance: 'm1.u_unnamed'
+   38 |   bind m1.u_unnamed Checker u_chk ();   
+      |          ^
+%Error: t/t_bind_inst_bad.v:39:17: Can't find bind target instance of module 'Other': 'm1.u_x'
+   39 |   bind Other: m1.u_x Checker u_chk ();   
+      |                 ^
+%Error: t/t_bind_inst_bad.v:40:24: Can't find bind target instance of module 'Leaf': 'm2.u_nonexist'
+   40 |   bind Leaf: m1.u_x, m2.u_nonexist Checker u_chk ();   
+      |                        ^
+%Error: Exiting due to

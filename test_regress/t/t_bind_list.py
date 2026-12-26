@@ -9,8 +9,12 @@
 
 import vltest_bootstrap
 
-test.scenarios('vlt')
+test.scenarios('simulator')
 
-test.lint(fails=True, expect_filename=test.golden_filename)
+test.compile(verilator_flags2=['--stats'])
+
+test.execute()
+
+test.file_grep(test.stats, r'LinkCells, Modules cloned for bind\s+(\d+)', 1)
 
 test.passes()

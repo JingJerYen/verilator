@@ -21,6 +21,13 @@
 //          Cells:
 //              Read module if needed
 //              Link to module that instantiates it
+//          Binds to a module:
+//              Add the bound cells to the module
+//      Then, once all cells are linked
+//          Binds to an instance:
+//              Walk the path to the instance. When a cell on the path instantiates a
+//              module that other cells share, clone the module for use by that cell only
+//              Add the bound cells to the module now only used by the instance
 //*************************************************************************
 
 #include "V3PchAstNoMT.h"  // VL_MT_DISABLED_CODE_UNIT
@@ -235,6 +242,7 @@ class LinkCellsVisitor final : public VNVisitor {
     AstPackage* m_pkgp = nullptr;  // Package being visited, which is or contains m_modp
     AstVar* m_varp = nullptr;  // Current variable
     bool m_fromBind = false;  // Visiting cells inserted by a bind directive
+    std::vector<std::pair<AstBind*, AstNodeModule*>> m_instBinds;  // Instance binds, and scope
     VSymGraph m_mods;  // Symbol table of all module names
     std::unordered_map<string, AstPackage*> m_packages;  // Packages table
     std::unordered_set<string> m_autoLoaded;  // Names already searched for on disk
@@ -245,6 +253,7 @@ class LinkCellsVisitor final : public VNVisitor {
     string m_origTopModuleName;  // original name of the top module
     int m_modDepth = 0;  // Depth of the current module
     uint64_t m_statModsScanned = 0;  // Modules examined by readModNames
+    uint64_t m_statBindClones = 0;  // Modules cloned to bind to only some instances
 
     // METHODS
     V3GraphVertex* vertex(AstNodeModule* nodep) {
@@ -407,6 +416,217 @@ class LinkCellsVisitor final : public VNVisitor {
         return finalEdgep->cellp();
     }
 
+    static bool bindPathNames(const AstNode* nodep, std::vector<std::string>& namesr) {
+        // Split instance path into names, or return false if there is an index
+        if (const AstDot* const dotp = VN_CAST(nodep, Dot)) {
+            return bindPathNames(dotp->lhsp(), namesr) && bindPathNames(dotp->rhsp(), namesr);
+        }
+        if (!VN_IS(nodep, ParseRef)) return false;
+        namesr.emplace_back(nodep->name());
+        return true;
+    }
+
+    // Cells found, and for each the number of path names used to reach it
+    using BindCells = std::vector<std::pair<AstCell*, size_t>>;
+
+    static void findBindCells(AstNode* stmtsp, const std::vector<std::string>& names, size_t pos,
+                              BindCells& foundr) {
+        // Find cells in this module named by names[pos], or by names[pos] and following when
+        // under named generate blocks. As conditions are not known until V3Param, all branches
+        // of a conditional generate are searched, and may each have such a cell.
+        for (AstNode* nodep = stmtsp; nodep; nodep = nodep->nextp()) {
+            if (AstCell* const cellp = VN_CAST(nodep, Cell)) {
+                if (cellp->name() == names[pos] && !cellp->rangep()) {
+                    foundr.emplace_back(cellp, pos + 1);
+                }
+            } else if (const AstGenBlock* const blockp = VN_CAST(nodep, GenBlock)) {
+                if (blockp->name() == names[pos]) {
+                    if (pos + 1 < names.size()) {
+                        findBindCells(blockp->itemsp(), names, pos + 1, foundr);
+                    }
+                } else if (blockp->implied() && VN_IS(blockp->itemsp(), NodeGen)) {
+                    // Directly nested, e.g. "else if", is not a scope (IEEE 1800-2023 27.5)
+                    findBindCells(blockp->itemsp(), names, pos, foundr);
+                }
+            } else if (const AstGenIf* const ifp = VN_CAST(nodep, GenIf)) {
+                findBindCells(ifp->thensp(), names, pos, foundr);
+                findBindCells(ifp->elsesp(), names, pos, foundr);
+            } else if (const AstGenCase* const casep = VN_CAST(nodep, GenCase)) {
+                for (AstGenCaseItem* const itemp : casep->itemspList()) {
+                    findBindCells(itemp->itemsp(), names, pos, foundr);
+                }
+            }
+        }
+    }
+
+    void findBindScopes(AstNodeModule* modp, const std::vector<std::string>& names,
+                        std::unordered_set<AstNodeModule*>& visitedr,
+                        std::vector<AstNodeModule*>& scopesr) {
+        // Find closest enclosing modules in which the path starts (IEEE 1800-2023 23.8)
+        if (!visitedr.emplace(modp).second) return;
+        BindCells cells;
+        findBindCells(modp->stmtsp(), names, 0, cells);
+        if (!cells.empty() || modp->origName() == names[0]) {
+            scopesr.emplace_back(modp);
+            return;
+        }
+        for (const V3GraphEdge& edge : vertex(modp)->inEdges()) {
+            if (!edge.is<CellEdge>()) continue;
+            findBindScopes(edge.fromp()->as<LinkCellsVertex>()->modp(), names, visitedr, scopesr);
+        }
+    }
+
+    AstNodeModule* bindUniqueModule(const AstNode* instp, AstCell* cellp) {
+        // Return module instantiated by only the given cell, cloning it if it is shared.
+        // Return nullptr if there was an error.
+        AstNodeModule* const modp = cellp->modp();
+        if (modp->recursive()) {
+            instp->v3warn(E_UNSUPPORTED, "Unsupported: bind to instance path through "
+                                         "recursive module "
+                                             << modp->prettyNameQ());
+            return nullptr;
+        }
+        if (v3Global.opt.hierarchical()) {
+            for (const AstNode* stmtp = modp->stmtsp(); stmtp; stmtp = stmtp->nextp()) {
+                const AstPragma* const pragmap = VN_CAST(stmtp, Pragma);
+                if (pragmap && pragmap->pragType() == VPragmaType::HIER_BLOCK) {
+                    // Path cannot be resolved when Verilating the block by itself
+                    instp->v3warn(E_UNSUPPORTED, "Unsupported: bind to instance path through "
+                                                 "hierarchical block "
+                                                     << modp->prettyNameQ());
+                    return nullptr;
+                }
+            }
+        }
+        CellEdge* cellEdgep = nullptr;
+        bool shared = false;
+        for (V3GraphEdge& edge : vertex(modp)->inEdges()) {
+            CellEdge* const edgep = edge.cast<CellEdge>();
+            if (!edgep) continue;
+            if (edgep->cellp() == cellp) {
+                cellEdgep = edgep;
+            } else {
+                shared = true;
+            }
+        }
+        if (!shared) return modp;
+        if (VN_IS(modp, Iface)) {
+            // A clone would not be type compatible with ports and virtual interfaces
+            instp->v3warn(E_UNSUPPORTED, "Unsupported: bind to only some instances of interface "
+                                             << modp->prettyNameQ());
+            return nullptr;
+        }
+        AstNodeModule* const newp = modp->cloneTree(false);
+        newp->name(modp->name() + "__Vbind" + std::to_string(++m_statBindClones));
+        UINFO(4, "Clone for bind: " << newp);
+        // Need new vertices, including for nested classes
+        newp->foreach([](AstNodeModule* nodep) { nodep->user1p(nullptr); });
+        v3Global.rootp()->addModulesp(newp);
+        insertModInGlobalLib(newp->name(), newp);
+        iterate(newp);
+        cellp->modp(newp);
+        cellp->modName(newp->name());
+        cellEdge(cellEdgep->fromp(), vertex(newp), 1, false, cellp);
+        VL_DO_DANGLING(cellEdgep->unlinkDelete(), cellEdgep);
+        return newp;
+    }
+
+    bool findBindModules(const AstNode* instp, AstNodeModule* scopep,
+                         const std::vector<std::string>& names, size_t pos,
+                         const std::string& modName, std::vector<AstNodeModule*>& modpsr) {
+        // Add to modpsr the modules, each used by a single cell, that instance path names[pos]
+        // and following refers to. Return false if none exists.
+        if (pos == names.size()) {
+            if (!modName.empty() && scopep->origName() != modName) return false;
+            modpsr.emplace_back(scopep);
+            return true;
+        }
+        BindCells cells;
+        findBindCells(scopep->stmtsp(), names, pos, cells);
+        bool found = false;
+        for (const auto& pair : cells) {
+            AstNodeModule* const modp = bindUniqueModule(instp, pair.first);
+            // If nullptr already gave an error, so don't also give a not found error
+            if (!modp || findBindModules(instp, modp, names, pair.second, modName, modpsr)) {
+                found = true;
+            }
+        }
+        return found;
+    }
+
+    void bindToInstance(AstBind* nodep, AstNodeModule* bindModp, const AstNode* instp,
+                        const std::string& modName) {
+        // Bind to instance path instp, which must be of module modName if non-empty
+        std::vector<std::string> names;
+        if (!bindPathNames(instp, names)) {
+            instp->v3warn(E_UNSUPPORTED, "Unsupported: bind to instance path with index");
+            return;
+        }
+        std::unordered_set<AstNodeModule*> visited;
+        std::vector<AstNodeModule*> scopeps;
+        findBindScopes(bindModp, names, visited, scopeps);
+        if (scopeps.empty()) {  // Not found upwards, so must start at a top module
+            AstNodeModule* const topp = findModuleSym(names[0], bindModp->libname());
+            if (topp && !isInstantiated(topp)) scopeps.emplace_back(topp);
+        }
+        std::vector<AstNodeModule*> modps;
+        bool found = false;
+        for (AstNodeModule* const scopep : scopeps) {
+            BindCells cells;
+            findBindCells(scopep->stmtsp(), names, 0, cells);
+            const size_t pos = cells.empty() ? 1 : 0;  // If no cell, first name is of scopep
+            if (findBindModules(instp, scopep, names, pos, modName, modps)) found = true;
+        }
+        if (!found) {
+            std::string path;
+            for (const std::string& name : names) path += (path.empty() ? "" : ".") + name;
+            instp->v3error(
+                "Can't find bind target instance"
+                << (modName.empty() ? "" : " of module " + AstNode::prettyNameQ(modName)) << ": "
+                << AstNode::prettyNameQ(path));
+        }
+        for (AstNodeModule* const modp : modps) bindToModule(nodep, modp);
+    }
+
+    bool isInstantiated(AstNodeModule* modp) {
+        for (const V3GraphEdge& edge : vertex(modp)->inEdges()) {
+            if (edge.is<CellEdge>()) return true;
+        }
+        return false;
+    }
+
+    void bindToModule(AstBind* nodep, AstNodeModule* modp) {
+        if (modp->verilatorLib()) return;
+        AstNode* const cellsp = nodep->cellsp()->cloneTree(true);
+        // Module may have already linked, so need to pick up these new cells
+        VL_RESTORER(m_modp);
+        VL_RESTORER(m_fromBind);
+        m_modp = modp;
+        m_fromBind = true;
+        // Important that this adds to end, as next iterate assumes does all cells
+        modp->addStmtsp(cellsp);
+        iterateAndNextNull(cellsp);
+    }
+
+    void bindInstances() {
+        if (m_instBinds.empty()) return;
+        V3Error::abortIfErrors();  // As cells might not have modules
+        // By index, as cloning a module may add the binds within that module
+        for (size_t i = 0; i < m_instBinds.size(); ++i) {
+            AstBind* const nodep = m_instBinds[i].first;
+            AstNodeModule* const bindModp = m_instBinds[i].second;
+            UINFO(4, "Link Bind instance: " << nodep);
+            if (const AstNode* instp = nodep->instancesp()) {
+                for (; instp; instp = instp->nextp()) {
+                    bindToInstance(nodep, bindModp, instp, nodep->targetp()->name());
+                }
+            } else {
+                bindToInstance(nodep, bindModp, nodep->targetp(), "");
+            }
+            VL_DO_DANGLING(pushDeletep(nodep->unlinkFrBack()), nodep);
+        }
+    }
+
     void assignParamNumbers(AstPin* const firstPinp) {
         for (AstPin* const pinp : VNList<AstPin>{firstPinp}) {
             pinp->param(true);
@@ -418,6 +638,7 @@ class LinkCellsVisitor final : public VNVisitor {
     void visit(AstNetlist* nodep) override {
         readModNames(nodep->modulesp());
         iterateChildren(nodep);
+        bindInstances();
 
         // Replace instance module pointers based on config
         AstNodeModule* modp = nullptr;
@@ -603,30 +824,25 @@ class LinkCellsVisitor final : public VNVisitor {
     void visit(AstBind* nodep) override {
         // Bind: Has cells underneath that need to be put into the new
         // module, and cells which need resolution
-        // TODO this doesn't allow bind to dotted hier names, that would require
-        // this move to post param, which would mean we do not auto-read modules
-        // and means we cannot compute module levels until later.
         UINFO(4, "Link Bind: " << nodep);
-        AstParseRef* const targetp = VN_CAST(nodep->targetp(), ParseRef);
-        if (!targetp) {
-            nodep->targetp()->v3warn(E_UNSUPPORTED,
-                                     "Unsupported: bind with dotted bind_target_scope");
-            VL_DO_DANGLING(pushDeletep(nodep->unlinkFrBack()), nodep);
+        const std::string name = nodep->targetp()->name();
+        bool toModule = VN_IS(nodep->targetp(), ParseRef) && !nodep->instancesp();
+        if (toModule && !findModuleSym(name, m_modp->libname())) {
+            BindCells cells;
+            findBindCells(m_modp->stmtsp(), {name}, 0, cells);
+            // An instance, unless of a module with the same name that is not yet read
+            toModule = cells.empty() || cells.front().first->modName() == name;
+        }
+        if (!toModule) {
+            // Read modules now, so they are linked before resolving any instance path
+            for (AstNode* cellp = nodep->cellsp(); cellp; cellp = cellp->nextp()) {
+                resolveModule(cellp, VN_AS(cellp, Cell)->modName(), m_modp->libname());
+            }
+            m_instBinds.emplace_back(nodep, m_modp);
             return;
         }
-        const std::string name = targetp->name();
-
-        AstNodeModule* const modp = resolveModule(nodep, name, m_modp->libname());
-        if (modp && !modp->verilatorLib()) {
-            AstNode* const cellsp = nodep->cellsp()->unlinkFrBackWithNext();
-            // Module may have already linked, so need to pick up these new cells
-            VL_RESTORER(m_modp);
-            VL_RESTORER(m_fromBind);
-            m_modp = modp;
-            m_fromBind = true;
-            // Important that this adds to end, as next iterate assumes does all cells
-            modp->addStmtsp(cellsp);
-            iterateAndNextNull(cellsp);
+        if (AstNodeModule* const modp = resolveModule(nodep, name, m_modp->libname())) {
+            bindToModule(nodep, modp);
         }
         VL_DO_DANGLING(pushDeletep(nodep->unlinkFrBack()), nodep);
     }
@@ -991,6 +1207,7 @@ public:
         iterate(nodep);
     }
     ~LinkCellsVisitor() override {
+        V3Stats::addStat("LinkCells, Modules cloned for bind", m_statBindClones);
         V3Stats::addStat("LinkCells, Modules scanned", m_statModsScanned);
         if (debug() >= 5 || dumpGraphLevel() >= 5) { m_mods.dumpFilePrefixed("linkcells"); }
     }

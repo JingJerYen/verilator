@@ -573,14 +573,16 @@ public:
 class AstBind final : public AstNode {
     // Parents: MODULE
     // Children: CELL
-    // @astgen op1 := targetp : AstNode
+    // @astgen op1 := targetp : AstNode  // Module name, or if no instancesp maybe instance path
     // @astgen op2 := cellsp : List[AstNode]
+    // @astgen op3 := instancesp : List[AstNode]  // Instance paths of module targetp to bind to
     string m_name;  // Binding to name
 public:
-    AstBind(FileLine* fl, AstNode* targetp, AstNode* cellsp)
+    AstBind(FileLine* fl, AstNode* targetp, AstNode* instancesp, AstNode* cellsp)
         : ASTGEN_SUPER_Bind(fl) {
         UASSERT_OBJ(VN_IS(cellsp, Cell), cellsp, "Only instances allowed to be bound");
         this->targetp(targetp);
+        addInstancesp(instancesp);
         addCellsp(cellsp);
     }
     ASTGEN_MEMBERS_AstBind;

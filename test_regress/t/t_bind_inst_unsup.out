@@ -1,0 +1,17 @@
+%Error-UNSUPPORTED: t/t_bind_inst_unsup.v:36:8: Unsupported: bind to only some instances of interface 'Bus'
+   36 |   bind bus1 Checker u_chk ();
+      |        ^~~~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_bind_inst_unsup.v:37:13: Unsupported: bind to instance path with index
+   37 |   bind u_arr[1] Checker u_chk ();
+      |             ^
+%Error-UNSUPPORTED: t/t_bind_inst_unsup.v:38:19: Unsupported: bind to instance path with index
+   38 |   bind Leaf: u_arr[1] Checker u_chk ();
+      |                   ^
+%Error-UNSUPPORTED: t/t_bind_inst_unsup.v:39:15: Unsupported: bind to instance path through recursive module 'Recurse'
+   39 |   bind u_r.gen.u_r Checker u_chk ();
+      |               ^
+%Error-UNSUPPORTED: t/t_bind_inst_unsup.v:40:15: Unsupported: bind to instance path through hierarchical block 'Block'
+   40 |   bind u_block.u_x Checker u_chk ();
+      |               ^
+%Error: Exiting due to

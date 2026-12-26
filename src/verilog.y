@@ -2796,14 +2796,14 @@ bind_directive<nodep>:          // ==IEEE: bind_directive + bind_target_scope
         //                      // We merged the rules - id may be a bind_target_instance or
         //                      // module_identifier or interface_identifier
                 yBIND bind_target_instance bind_instantiation
-                        { $$ = new AstBind{$<fl>2, $2, $3}; }
-        |       yBIND bind_target_instance/*scope*/ ':' bind_target_instance_list bind_instantiation
-                        { $$ = nullptr; BBUNSUP($1, "Unsupported: Bind with instance list"); DEL($5); }
+                        { $$ = new AstBind{$<fl>2, $2, nullptr, $3}; }
+        |       yBIND idAnyAsParseRef/*bind_target_scope*/ ':' bind_target_instance_list bind_instantiation
+                        { $$ = new AstBind{$<fl>2, $2, $4, $5}; }
         ;
 
-bind_target_instance_list:      // ==IEEE: bind_target_instance_list
-                bind_target_instance                    { }
-        |       bind_target_instance_list ',' bind_target_instance      { }
+bind_target_instance_list<nodep>:  // ==IEEE: bind_target_instance_list
+                bind_target_instance                    { $$ = $1; }
+        |       bind_target_instance_list ',' bind_target_instance      { $$ = $1->addNext($3); }
         ;
 
 bind_target_instance<nodep>:    // ==IEEE: bind_target_instance
