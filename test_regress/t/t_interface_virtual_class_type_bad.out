@@ -1,0 +1,6 @@
+%Error: t/t_interface_virtual_class_type_bad.v:36:17: Assign RHS expects a CLASSREFDTYPE 'Other', got CLASSREFDTYPE 'Holder#(virtual interface Ifc#(2))'
+                                                    : ... note: In instance 't'
+   36 |   initial other = holder;   
+      |                 ^
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: Exiting due to

@@ -1446,13 +1446,21 @@ class LinkDotFindVisitor final : public VNVisitor {
             m_curSymp = m_modSymp = nullptr;
         }
     }
-    void visit(AstTypeTable*) override {}  // FindVisitor::
-    void visit(AstIfaceRefDType* nodep) override {  // FindVisitor::
+    void noteVirtIface(const AstIfaceRefDType* nodep) {
         if (!m_statep->forScopeCreation() && nodep->isVirtual() && nodep->ifacep()
             && !nodep->ifacep()->user3()) {
             m_virtIfaces.push_back(nodep->ifacep());
             nodep->ifacep()->user3(true);
         }
+    }
+    void visit(AstTypeTable* nodep) override {  // FindVisitor::
+        // V3Param widths some types, which moves them here from the declaration using them
+        nodep->foreach([this](const AstIfaceRefDType* refp) {
+            if (refp->ifacep() && !refp->ifacep()->dead()) noteVirtIface(refp);
+        });
+    }
+    void visit(AstIfaceRefDType* nodep) override {  // FindVisitor::
+        noteVirtIface(nodep);
         iterateChildren(nodep);
     }
     void visit(AstNodeModule* nodep) override {  // FindVisitor::
