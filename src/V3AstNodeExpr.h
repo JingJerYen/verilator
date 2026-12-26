@@ -403,8 +403,7 @@ public:
     // METHODS
     // Set out to evaluation of a AstConst'ed
     virtual void numberOperate(V3Number& out, const V3Number& lhs, const V3Number& rhs,
-                               const V3Number& ths, const V3Number& fhs)
-        = 0;
+                               const V3Number& ths, const V3Number& fhs) = 0;
     virtual bool cleanLhs() const = 0;  // True if LHS must have extra upper bits zero
     virtual bool cleanRhs() const = 0;  // True if RHS must have extra upper bits zero
     virtual bool cleanThs() const = 0;  // True if THS must have extra upper bits zero
@@ -455,8 +454,7 @@ public:
     void dumpJson(std::ostream& str) const override;
     // Set out to evaluation of a AstConst'ed
     virtual void numberOperate(V3Number& out, const V3Number& lhs, const V3Number& rhs,
-                               const V3Number& ths)
-        = 0;
+                               const V3Number& ths) = 0;
     virtual bool cleanLhs() const = 0;  // True if LHS must have extra upper bits zero
     virtual bool cleanRhs() const = 0;  // True if RHS must have extra upper bits zero
     virtual bool cleanThs() const = 0;  // True if THS must have extra upper bits zero
@@ -2707,6 +2705,7 @@ public:
         return schemap() == VN_DBG_AS(samep, SchemaRef)->schemap();
     }
     AstNodeSchema* schemap() const VL_MT_STABLE { return m_schemap; }
+    void schemap(AstNodeSchema* nodep) { m_schemap = nodep; }
     AstNodeModule* classOrPackagep() const VL_MT_STABLE { return m_classOrPackagep; }
     bool isPure() override { return false; }  // Unknown until substituted
     std::string emitVerilog() final override { V3ERROR_NA_RETURN(""); }

@@ -591,15 +591,15 @@ module t;
     @( clk) sum[0]
     endproperty
     property p_args;
-    input untyped x;
-    input untyped y;
-    @(posedge clk) (| x)
+    input logic x;
+    input bit y;
+    @(posedge clk) x
     endproperty
     property p_chain;
      p_args
     endproperty
     begin : assert_chain
-        assert property (@(posedge clk) (| in)
+        assert property (@(posedge clk) in
         ) begin
         end
         else begin

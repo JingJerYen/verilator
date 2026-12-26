@@ -426,6 +426,12 @@ class WidthVisitor final : public VNVisitor {
         m_unpackedConversionDTypes;
     ContainingClassFinder m_containingClassFinder;  // Finds the class containing a node
     std::unordered_set<const AstVar*> m_seqUntypedFormals;  // Untyped formals of current sequence
+    std::unordered_set<const AstVar*> m_seqTypedFormals;  // Formals typed by specializeSchema
+    std::unordered_set<const AstNodeSchema*> m_typedSchemas;  // Copies made by specializeSchema
+    bool m_schemasFinal = false;  // All instances of m_untypedSchemaps were seen
+    std::unordered_set<const AstNodeSchema*>
+        m_specializedSchemaps;  // Replaced by the m_typedSchemas
+    std::vector<AstNodeSchema*> m_untypedSchemaps;  // Definitions to width after all instances
     std::unordered_set<const AstVar*> m_curModVars;  // Variables declared in current module
     std::unordered_map<const AstNodeDType*, AstNodeDType*>
         m_derivedDTypeps;  // Maps from a two-state dtype to a four-state counterpart
@@ -4485,6 +4491,7 @@ class WidthVisitor final : public VNVisitor {
         } else if (nodep->access().isWriteOrRW() && nodep->varp()->isInput()
                    && !nodep->varp()->isFuncLocal() && nodep->varp()->isReadOnly()
                    && !m_seqUntypedFormals.count(nodep->varp())
+                   && !m_seqTypedFormals.count(nodep->varp())
                    && (!m_ftaskp || !m_ftaskp->isConstructor())
                    && !VN_IS(m_procedurep, InitialAutomatic) && !VN_IS(m_procedurep, InitialStatic)
                    && !VN_IS(m_writerp, AssignForce) && !VN_IS(m_writerp, Release)) {
@@ -9016,8 +9023,72 @@ class WidthVisitor final : public VNVisitor {
         userIterateChildren(nodep, nullptr);
         nodep->didWidth(true);
     }
+    // True if a formal argument of a property or sequence was declared without a type
+    static bool isUntypedFormal(const AstNode* declp) {
+        const AstVar* const varp = VN_CAST(declp, Var);
+        if (!varp || !varp->isInput()) return false;
+        const AstBasicDType* const basicp = VN_CAST(varp->childDTypep(), BasicDType);
+        return basicp && (basicp->untyped() || basicp->implicit());
+    }
+    static bool hasUntypedFormal(const AstNodeSchema* schemap) {
+        for (const AstNode* declp = schemap->declsp(); declp; declp = declp->nextp()) {
+            if (isUntypedFormal(declp)) return true;
+        }
+        return false;
+    }
+    // An untyped formal has the type of the actual argument (IEEE 1800-2023 16.8.1), so the
+    // expressions in the body may have different widths in each instance. Give the instance
+    // its own copy of the definition, with those types. Must be before the body is widthed.
+    void specializeSchema(AstSchemaRef* nodep) {
+        AstNodeSchema* const origp = nodep->schemap();
+        if (m_typedSchemas.count(origp) || !hasUntypedFormal(origp)) return;
+        if (origp->doingWidth()) return;  // Recursive, reported when widthed
+        std::unordered_map<std::string, AstNodeDType*> dtypeps;  // Types for untyped formals
+        for (const auto& tconnect : V3Task::taskConnects(nodep)) {
+            if (!isUntypedFormal(tconnect.first) || !tconnect.second) continue;
+            AstArg* const argp = tconnect.second;
+            // Events, sequences and properties are only substituted, and have no type
+            const auto isTemporal = [](const AstNodeExpr* exprp) {
+                return exprp->isMultiCycleSva() || VN_IS(exprp, SchemaRef)
+                       || VN_IS(exprp, Implication);
+            };
+            iterateCheckSelf(nodep, "Function Argument", argp->exprp(), SELF, BOTH);
+            if (argp->exprp()->exists(isTemporal)) continue;
+            AstNodeDType* const dtypep = argp->exprp()->dtypep();
+            const AstBasicDType* const basicp = dtypep->skipRefp()->basicp();
+            if (basicp && (basicp->untyped() || basicp->isEvent())) continue;
+            dtypeps.emplace(tconnect.first->name(), dtypep);
+        }
+        AstNodeSchema* const newp = origp->cloneTree(false);
+        for (AstNode* const declp : newp->declspList()) {
+            const auto it = dtypeps.find(declp->name());
+            if (it == dtypeps.end() || !isUntypedFormal(declp)) continue;
+            AstVar* const varp = VN_AS(declp, Var);
+            pushDeletep(varp->childDTypep()->unlinkFrBack());
+            varp->dtypep(it->second);
+            if (VN_IS(newp, Sequence)) m_seqTypedFormals.insert(varp);
+        }
+        m_typedSchemas.insert(newp);
+        origp->addNextHere(newp);
+        nodep->schemap(newp);
+        // Detect recursion through the copy, as the original itself is not widthed
+        origp->doingWidth(true);
+        userIterate(newp, nullptr);
+        origp->doingWidth(false);
+        m_specializedSchemaps.insert(origp);
+    }
+    // True if width of a definition must wait to see if there are any instances
+    bool deferSchema(AstNodeSchema* nodep) {
+        if (m_schemasFinal || m_paramsOnly || nodep->doingWidth() || m_typedSchemas.count(nodep)
+            || !hasUntypedFormal(nodep)) {
+            return false;
+        }
+        m_untypedSchemaps.push_back(nodep);
+        return true;
+    }
     void visit(AstProperty* nodep) override {
         if (nodep->didWidth()) return;
+        if (deferSchema(nodep)) return;
         if (nodep->doingWidth()) {
             UINFO(5, "Recursive property call: " << nodep);
             nodep->v3warn(E_UNSUPPORTED,
@@ -9039,6 +9110,7 @@ class WidthVisitor final : public VNVisitor {
         // IEEE 1800-2023 16.7 (sequence declarations), 16.8 (sequence instances)
         // Width-check the sequence body so expressions are typed for later inlining.
         if (nodep->didWidth()) return;
+        if (deferSchema(nodep)) return;
         // An untyped formal may be assigned when its actual is a local variable
         // (IEEE 1800-2023 16.8.1, 16.10)
         VL_RESTORER_COPY(m_seqUntypedFormals);
@@ -9055,6 +9127,7 @@ class WidthVisitor final : public VNVisitor {
     }
     void visit(AstSchemaRef* nodep) override {
         if (nodep->didWidth()) return;
+        specializeSchema(nodep);
         userIterate(nodep->schemap(), nullptr);
         for (const auto& tconnect : V3Task::taskConnects(nodep)) {
             const AstVar* const portp = tconnect.first;
@@ -9609,6 +9682,16 @@ class WidthVisitor final : public VNVisitor {
     void visit(AstNetlist* nodep) override {
         // Iterate modules backwards, in bottom-up order.  That's faster
         userIterateChildrenBackwardsConst(nodep, nullptr);
+        // Definitions with untyped formals were copied for each instance, so only need those
+        // never instantiated
+        m_schemasFinal = true;
+        for (AstNodeSchema* const schemap : m_untypedSchemaps) {
+            if (m_specializedSchemaps.count(schemap)) {
+                pushDeletep(schemap->unlinkFrBack());
+            } else {
+                userIterate(schemap, nullptr);
+            }
+        }
     }
 
     //--------------------
