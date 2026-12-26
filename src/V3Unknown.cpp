@@ -465,6 +465,13 @@ class UnknownVisitor final : public VNVisitor {
     // visit(AstSliceSel) not needed as its bounds are constant and checked
     // in V3Width.
 
+    // Truncate an array index, known or checked to be in range, to the width needed to select one
+    // of 'elements', as V3Width leaves the index of an assignment at its own width
+    static AstNodeExpr* narrowIndex(AstNodeExpr* bitp, int elements) {
+        const int selwidth = V3Number::log2b(elements - 1) + 1;
+        if (bitp->width() <= selwidth) return bitp;
+        return V3Const::constifyEdit(new AstSel{bitp->fileline(), bitp, 0, selwidth});
+    }
     void visit(AstArraySel* nodep) override {
         iterateChildren(nodep);
         if (!nodep->user1SetOnce()) {
@@ -509,10 +516,10 @@ class UnknownVisitor final : public VNVisitor {
             if (isStaticlyGte(declElementsp, bitp)) {
                 // We don't need to add a conditional; we know the existing expression is ok
                 VL_DO_DANGLING(declElementsp->deleteTree(), declElementsp);
-                nodep->bitp(bitp);
+                nodep->bitp(narrowIndex(bitp, declElements));
                 return;
             }
-            nodep->bitp(newExprStmtOrClone(bitp));
+            nodep->bitp(narrowIndex(newExprStmtOrClone(bitp), declElements));
             AstNodeExpr* condp = new AstGte{nodep->fileline(), declElementsp, bitp};
             // Note below has null backp(); the Edit function knows how to deal with that.
             const AstNodeDType* const nodeDtp = nodep->dtypep()->skipRefp();

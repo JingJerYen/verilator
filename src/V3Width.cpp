@@ -1665,8 +1665,19 @@ class WidthVisitor final : public VNVisitor {
                         }
                     }
                 }
-                widthCheckSized(nodep, "Extract Range", nodep->bitp(), selwidthDTypep, EXTEND_EXP,
-                                false /*NOWARN*/);
+                // The index of an assignment is not truncated, as then writing out of range, which
+                // has no effect (IEEE 1800-2023 7.4.6), would overwrite some other element.
+                // V3Unknown checks the range.
+                const AstNodeVarRef* const baseRefp
+                    = VN_CAST(nodep->fromp()->baseFromp(true), NodeVarRef);
+                const bool keepWide = baseRefp && baseRefp->access().isWriteOnly()
+                                      && (VN_IS(m_writerp, Assign) || VN_IS(m_writerp, AssignDly))
+                                      && !VN_IS(nodep->bitp(), Const) && !nodep->bitp()->isWide()
+                                      && nodep->bitp()->width() > selwidth;
+                if (!keepWide) {
+                    widthCheckSized(nodep, "Extract Range", nodep->bitp(), selwidthDTypep,
+                                    EXTEND_EXP, false /*NOWARN*/);
+                }
             }
         }
     }
